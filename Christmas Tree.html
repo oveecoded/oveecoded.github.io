@@ -1,0 +1,1697 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Hand Grown Tree</title>
+<link rel="icon" href="data:,">
+<style>
+html,body{margin:0;padding:0;background:#666e7d;overflow:hidden;height:100%}
+canvas{display:block;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js"></script>
+<script>
+'use strict';
+
+/* ---------- maths helpers ---------- */
+const TAU = Math.PI * 2;
+const clamp = (v, a = 0, b = 1) => v < a ? a : v > b ? b : v;
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = (a, b, v) => { const t = clamp((v - a) / (b - a)); return t * t * (3 - 2 * t); };
+const frac = v => v - Math.floor(v);
+const mod = (v, m) => ((v % m) + m) % m;
+const easeOutBack = t => { const c = 1.9; const u = t - 1; return 1 + (c + 1) * u * u * u + c * u * u; };
+const hash = (a, b = 0, c = 0) => {
+  let h = (Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263) + Math.imul(c | 0, 2147483647)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+};
+function seeded(seed) {
+  return () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function hsl(h, s, l) {
+  h = mod(h, 360) / 30;
+  s = clamp(s / 100);
+  l = clamp(l / 100);
+  const a = s * Math.min(l, 1 - l);
+  const f = n => {
+    const k = (n + h) % 12;
+    return (255 * (l - a * Math.max(-1, Math.min(k - 3, 9 - k, 1)))) | 0;
+  };
+  return (f(0) << 16) | (f(8) << 8) | f(4);
+}
+function mix(c1, c2, t) {
+  const r = lerp(c1 >> 16 & 255, c2 >> 16 & 255, t) | 0;
+  const g = lerp(c1 >> 8 & 255, c2 >> 8 & 255, t) | 0;
+  const b = lerp(c1 & 255, c2 & 255, t) | 0;
+  return (r << 16) | (g << 8) | b;
+}
+
+/* ---------- layout and grid ---------- */
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const layer = document.createElement('canvas');
+const lctx = layer.getContext('2d');
+const blurA = document.createElement('canvas');
+const actx2 = blurA.getContext('2d');
+const blurB = document.createElement('canvas');
+const bctx2 = blurB.getContext('2d');
+
+let W, H, DPR, PW, PX, CW, CH, AR, COLS, ROWS, OFF, GX, N;
+let cx, baseRow, tipRow, floorRow, treeH, tilt;
+let gChr, gCol, gAlpha, gZ, winPt, winZ, deerD, bgGrad;
+
+function layout() {
+  W = Math.max(1, window.innerWidth);
+  H = Math.max(1, window.innerHeight);
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  PW = Math.min(W, H * 9 / 16);
+  PX = (W - PW) / 2;
+  CW = PW / 124;
+  CH = CW * 1.62;
+  AR = CW / CH;
+  ROWS = Math.max(1, Math.floor(H / CH));
+  OFF = Math.ceil(PX / CW - 1e-6);
+  COLS = 124 + 2 * OFF;
+  GX = PX - OFF * CW;
+  N = COLS * ROWS;
+  cx = OFF + 61.5;
+  floorRow = ROWS * 0.845;
+  baseRow = ROWS * 0.698;
+  tipRow = ROWS * 0.273;
+  treeH = baseRow - tipRow;
+  tilt = 0.17 * AR;
+  for (const cv of [canvas, layer]) {
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+  }
+  canvas.style.width = W + 'px';
+  canvas.style.height = H + 'px';
+  for (const cv of [blurA, blurB]) {
+    cv.width = Math.max(1, Math.round(W * DPR / 4));
+    cv.height = Math.max(1, Math.round(H * DPR / 4));
+  }
+  gChr = new Array(N).fill('');
+  gCol = new Int32Array(N);
+  gAlpha = new Uint8Array(N);
+  gZ = new Float32Array(N);
+  winPt = new Int32Array(N);
+  winZ = new Float32Array(N);
+  deerD = new Float32Array(N);
+  bgGrad = ctx.createLinearGradient(0, 0, 0, H * DPR);
+  bgGrad.addColorStop(0, '#323a47');
+  bgGrad.addColorStop(0.55, '#394250');
+  bgGrad.addColorStop(0.86, '#4b5463');
+  bgGrad.addColorStop(1, '#666e7d');
+}
+window.addEventListener('resize', layout);
+layout();
+
+function put(x, y, ch, col, z, a = 255) {
+  const i = Math.round(x), j = Math.round(y);
+  if (i < 0 || j < 0 || i >= COLS || j >= ROWS) return;
+  const k = j * COLS + i;
+  if (z >= gZ[k]) {
+    gZ[k] = z;
+    gChr[k] = ch;
+    gCol[k] = col;
+    gAlpha[k] = a;
+  }
+}
+
+function halo(x, y, rad, strength, col, tick) {
+  const ry = rad * AR;
+  for (let j = Math.floor(y - ry); j <= y + ry; j++) {
+    if (j < 0 || j >= ROWS) continue;
+    for (let i = Math.floor(x - rad); i <= x + rad; i++) {
+      if (i < 0 || i >= COLS) continue;
+      const k = j * COLS + i;
+      if (gChr[k] !== '') continue;
+      const d = Math.hypot(i - x, (j - y) / AR) / rad;
+      if (d >= 1) continue;
+      if (hash(i, j, tick) < (1 - d) * strength) {
+        gChr[k] = d < 0.35 ? '+' : d < 0.65 ? ':' : '.';
+        gCol[k] = col;
+        gAlpha[k] = (255 * (1 - d * 0.6)) | 0;
+        gZ[k] = -5e5;
+      }
+    }
+  }
+}
+
+/* ---------- tree model ---------- */
+const TREE_R = 0.32 * 124;
+const TIER_BOT = [0.075, 0.235, 0.395, 0.545, 0.685, 0.815];
+const TIER_TOP = [0.325, 0.47, 0.61, 0.745, 0.875, 1.0];
+const TIER_REL = [1.08, 0.80, 0.62, 0.46, 0.32, 0.19].map(v => v / 1.08);
+const TIER_LOBES = [13, 11, 10, 8, 7, 6];
+const ENV = [[0, 1], [0.075, 1], [0.235, 0.741], [0.395, 0.574], [0.545, 0.426], [0.685, 0.296], [0.815, 0.176], [1, 0]];
+function envR(f) {
+  if (f <= 0) return TREE_R;
+  for (let i = 1; i < ENV.length; i++) {
+    if (f <= ENV[i][0]) {
+      return TREE_R * lerp(ENV[i - 1][1], ENV[i][1], (f - ENV[i - 1][0]) / (ENV[i][0] - ENV[i - 1][0]));
+    }
+  }
+  return 0;
+}
+
+/* growth front and its inverse */
+const easeP = g => g < 0.5 ? 0.5 * Math.pow(2 * g, 1.5) : 1 - 0.5 * Math.pow(2 - 2 * g, 1.5);
+const easeInv = v => v < 0.5 ? 0.5 * Math.pow(2 * v, 1 / 1.5) : 1 - 0.5 * Math.pow(2 - 2 * v, 1 / 1.5);
+const frontAt = T => easeP(clamp((T - 2.1) / 4.35)) * 1.12;
+const crossT = f => 2.1 + 4.35 * easeInv(clamp(f / 1.12));
+
+const rnd = seeded(20261225);
+const lobes = TIER_LOBES.map((n, tier) => {
+  const arr = [];
+  for (let k = 0; k < n; k++) {
+    arr.push({
+      c: (k + (rnd() - 0.5) * 0.45) * TAU / n + tier * 0.37,
+      len: 0.82 + rnd() * 0.3,
+      bright: 0.82 + rnd() * 0.36,
+      droop: 0.6 + rnd() * 0.8
+    });
+  }
+  return arr;
+});
+function lobeAt(tier, a) {
+  let best = null, bd = 99;
+  for (const L of lobes[tier]) {
+    const d = Math.abs(mod(a - L.c + Math.PI, TAU) - Math.PI);
+    if (d < bd) { bd = d; best = L; }
+  }
+  const s = clamp(bd / (Math.PI / TIER_LOBES[tier]));
+  const depth = 0.22 + tier * 0.035;
+  return { L: best, s, shape: best.len * (1 - depth * Math.pow(s, 1.6)) };
+}
+
+const NB = 150000, NL = 5000;
+const bF = new Float32Array(NB), bR = new Float32Array(NB), bS = new Float32Array(NB), bC = new Float32Array(NB);
+const bDr = new Float32Array(NB), bB = new Float32Array(NB), bFrost = new Float32Array(NB), bHue = new Float32Array(NB);
+const bNb = new Int8Array(NB), bTc = new Float32Array(NB), bTip = new Uint8Array(NB), bA = new Float32Array(NB);
+
+(function buildBody() {
+  const area = TIER_REL.map((r, i) => (r + 0.12) * (TIER_TOP[i] - TIER_BOT[i]));
+  const total = area.reduce((a, b) => a + b, 0);
+  let n = 0;
+  for (let tier = 0; tier < 6; tier++) {
+    const cnt = tier === 5 ? NB - n : Math.round(NB * area[tier] / total);
+    const h = TIER_TOP[tier] - TIER_BOT[tier];
+    for (let q = 0; q < cnt; q++, n++) {
+      const a = rnd() * TAU;
+      const lb = lobeAt(tier, a);
+      const core = rnd() < 0.3;
+      let u, t;
+      if (core) {
+        u = rnd();
+        t = rnd() * 0.72;
+      } else {
+        const ring = (rnd() * 4) | 0;
+        u = clamp([0.03, 0.22, 0.45, 0.7][ring] + (rnd() + rnd() - 1) * 0.14);
+        t = 1 - Math.pow(rnd(), 1.8) * 0.82;
+      }
+      const narrow = tier === 5 ? 0.96 : 0.88;
+      const rim = TIER_REL[tier] * TREE_R;
+      const r = rim * (1 - narrow * Math.pow(u, 0.85)) * lerp(lb.shape, 1, u * 0.5) * t;
+      const droop = lb.L.droop * (0.014 + h * 0.15) * t * t * (1 - u);
+      const f = TIER_BOT[tier] + u * h;
+      const streak = 1 + 0.2 * Math.sin(a * (46 - tier * 4) + tier * 2.3) + 0.1 * Math.sin(a * 17 + u * 9);
+      const shadow = tier === 5 ? 1 - 0.35 * smooth(0.6, 1, u) : 1 - 0.86 * smooth(0.27, 0.6, u);
+      const gap = 1 - (0.45 + tier * 0.05) * Math.pow(lb.s, 1.5);
+      let br = (0.34 + 0.72 * t * t) * shadow * streak * gap * lb.L.bright * (0.93 + rnd() * 0.14);
+      if (core) br *= 0.3;
+      bA[n] = a;
+      bF[n] = f;
+      bR[n] = r;
+      bS[n] = Math.sin(a);
+      bC[n] = Math.cos(a);
+      bDr[n] = droop;
+      bB[n] = br;
+      const clump = Math.sin(a * 9 + tier * 4.1) + Math.sin(a * 23 + tier * 1.7) * 0.7;
+      bFrost[n] = (!core && t > 0.76 && u < 0.2) ? smooth(-0.1, 0.9, clump) * smooth(0.76, 0.92, t) : 0;
+      bHue[n] = (rnd() - 0.5) * 12;
+      const m = rnd();
+      bNb[n] = m < 0.07 ? -1 : m > 0.93 ? 1 : 0;
+      bTc[n] = crossT(f) + t * 0.12;
+      bTip[n] = (!core && tier < 6 && u < 0.09 && t > 0.9) ? 1 : 0;
+    }
+  }
+})();
+
+/* light strings and comet timing */
+const lF = new Float32Array(NL), lR = new Float32Array(NL), lA = new Float32Array(NL), lDr = new Float32Array(NL);
+const lGold = new Uint8Array(NL), lOn = new Float32Array(NL), lPh = new Float32Array(NL), lGl = new Uint8Array(NL);
+const COMET_SPAN = 1.346;
+function lightOnTime(f, a) {
+  const pf = clamp((1 - f) / COMET_SPAN);
+  let best = 9;
+  for (let j = 0; j < 2; j++) {
+    const phase = j * Math.PI + 4 * TAU * pf;
+    best = Math.min(best, pf + mod(a - phase, TAU) / (4 * TAU));
+  }
+  return 6.25 + 3 * best;
+}
+(function buildLights() {
+  const tot = TIER_REL.reduce((a, b) => a + b, 0);
+  let n = 0;
+  while (n < NL) {
+    let pick = rnd() * tot, tier = 0;
+    while (pick > TIER_REL[tier]) { pick -= TIER_REL[tier]; tier++; }
+    const a = rnd() * TAU;
+    const gold = rnd() < 0.13;
+    const seg = Math.floor(a / TAU * (10 + TIER_LOBES[tier] * 2));
+    if (hash(seg, tier, gold ? 7 : 3) < 0.25) continue;
+    const lb = lobeAt(tier, a);
+    const h = TIER_TOP[tier] - TIER_BOT[tier];
+    const t = gold ? 0.87 : 1.01;
+    const f = TIER_BOT[tier] + (gold ? h * 0.07 : 0);
+    lA[n] = a;
+    lF[n] = f;
+    lR[n] = TIER_REL[tier] * TREE_R * lb.shape * t;
+    lDr[n] = lb.L.droop * (0.014 + h * 0.15) * t * t;
+    lGold[n] = gold ? 1 : 0;
+    lOn[n] = lightOnTime(f, a);
+    const bulb = Math.floor(a * TIER_REL[tier] * 22) + tier * 101 + (gold ? 977 : 0);
+    lPh[n] = hash(bulb, 11) * TAU;
+    lGl[n] = (hash(bulb, 5) * 4) | 0;
+    n++;
+  }
+})();
+const bOn = new Float32Array(NB);
+for (let i = 0; i < NB; i++) if (bTip[i]) bOn[i] = lightOnTime(bF[i] - bDr[i], bA[i]);
+
+const HUES = [318, 282, 228, 190, 150, 52, 40];
+function rampHue(x) {
+  let p = frac(x) * 12;
+  if (p > 6) p = 12 - p;
+  const i = Math.min(5, Math.floor(p));
+  return lerp(HUES[i], HUES[i + 1], p - i);
+}
+function lightCol(h, l) {
+  if (h > 30 && h < 70) return hsl(clamp(h, 38, 50), 66, l - 5);
+  return hsl(h, 100, l);
+}
+
+/* baubles */
+const baubles = [];
+for (let tier = 0; tier < 6; tier++) {
+  const count = [5, 5, 4, 3, 3, 2][tier];
+  const off = rnd() * TAU;
+  for (let k = 0; k < count; k++) {
+    const a = off + (k + (rnd() - 0.5) * 0.4) * TAU / count;
+    const lb = lobeAt(tier, a);
+    const h = TIER_TOP[tier] - TIER_BOT[tier];
+    baubles.push({
+      a,
+      r: TIER_REL[tier] * TREE_R * lb.shape * 0.95,
+      f: TIER_BOT[tier],
+      dr: lb.L.droop * (0.014 + h * 0.15) + 0.022
+    });
+  }
+}
+
+/* ---------- gifts ---------- */
+const GOLD = [42, 66, 56], RED = [354, 78, 48], GREEN = [148, 62, 36], BLUE = [220, 70, 50], MAGENTA = [316, 66, 48];
+const gifts = [
+  { w: 13, d: 13, h: 12, box: RED, rib: GOLD, a: 0.25, dist: 1.0 },
+  { w: 8, d: 8, h: 8, box: GOLD, rib: RED, a: 1.55, dist: 0.92 },
+  { w: 16, d: 12, h: 6.5, box: GREEN, rib: GOLD, a: 2.75, dist: 1.06 },
+  { w: 7, d: 7, h: 15, box: BLUE, rib: GOLD, a: 3.95, dist: 0.95 },
+  { w: 10, d: 10, h: 9.5, box: MAGENTA, rib: GOLD, a: 5.15, dist: 1.02 }
+];
+gifts.forEach((g, gi) => {
+  const M = 2400;
+  g.n = M;
+  g.u = new Float32Array(M);
+  g.v = new Float32Array(M);
+  g.y = new Float32Array(M);
+  g.face = new Uint8Array(M);
+  g.rb = new Uint8Array(M);
+  g.gl = new Array(M);
+  const r = seeded(900 + gi);
+  const glyphs = '#@%&8';
+  const side = (g.w + g.d) * g.h, top = g.w * g.d;
+  for (let i = 0; i < M; i++) {
+    let u = 0, v = 0, y = 0, face = 4, rb = 0;
+    if (i >= M - 260) {
+      /* bow: two loops and a knot above the lid */
+      const th = r() * TAU, lr = i % 2 ? 1 : -1;
+      u = lr * (1.9 + Math.cos(th) * 1.8);
+      v = (r() - 0.5) * 1.2;
+      y = g.h + 1.6 + Math.sin(th) * 1.5;
+      if (i % 7 === 0) { u = (r() - 0.5) * 1.4; y = g.h + 0.6 + r(); }
+      face = 5;
+      rb = 1;
+    } else if (r() < top / (top + 2 * side) + 0.08) {
+      u = (r() - 0.5) * g.w;
+      v = (r() - 0.5) * g.d;
+      y = g.h;
+      face = 4;
+      rb = (Math.abs(u) < 1.1 || Math.abs(v) < 1.1) ? 1 : 0;
+    } else {
+      face = (r() * 4) | 0;
+      const along = r() - 0.5;
+      y = r() * g.h;
+      if (face === 0) { u = along * g.w; v = g.d / 2; }
+      if (face === 1) { u = g.w / 2; v = along * g.d; }
+      if (face === 2) { u = along * g.w; v = -g.d / 2; }
+      if (face === 3) { u = -g.w / 2; v = along * g.d; }
+      rb = Math.abs(along * (face % 2 ? g.d : g.w)) < 1.0 ? 1 : 0;
+    }
+    g.u[i] = u;
+    g.v[i] = v;
+    g.y[i] = y;
+    g.face[i] = face;
+    g.rb[i] = rb;
+    g.gl[i] = rb ? (face === 4 ? (i % 2 ? '#' : '=') : face === 5 ? '@' : '|') : glyphs[(hash(Math.round(u * 1.1), Math.round(y * 0.8 + v), face) * 5) | 0];
+  }
+});
+
+/* ---------- particles ---------- */
+const snow = [];
+for (let i = 0; i < 230; i++) {
+  const depth = hash(i, 1);
+  snow.push({ x: hash(i, 2), y: hash(i, 3), sp: 0.015 + 0.035 * depth, a: 0.22 + 0.78 * depth, sw: 0.6 + hash(i, 4) * 1.4, ph: hash(i, 5) * TAU });
+}
+const extra = [];
+const dust = [];
+for (let i = 0; i < 170; i++) dust.push({ f: hash(i, 21), a: hash(i, 22) * TAU, sp: 0.012 + hash(i, 23) * 0.03, o: hash(i, 24) });
+const PASTEL = [318, 282, 228, 190, 150, 48].map(h => hsl(h, 80, 80));
+
+/* ---------- state ---------- */
+const END = [0, 1.5, 5.6, 6.25, 9.25, 10.8, 1e9];
+const S = {
+  mode: 'start', stage: 0, T: 0, prevT: 0, segT: 0, segClock: 0, auto: false, paused: false,
+  pending: null, ignoreUntil: 0, boost: 0, holdSince: -1, flashAt: -99, twistDir: 1, twists: [], spark: 0, grain: 0
+};
+let pausedTotal = 0, pausedAt = 0;
+const now = () => performance.now() / 1000;
+const clockNow = () => (S.paused ? pausedAt : now()) - pausedTotal;
+
+function resetFilm() {
+  S.stage = 0;
+  S.T = 0;
+  S.prevT = 0;
+  S.segT = 0;
+  S.segClock = clockNow();
+  S.pending = null;
+  S.ignoreUntil = now() + 0.7;
+  S.boost = 0;
+  S.holdSince = -1;
+  S.flashAt = -99;
+  S.twists.length = 0;
+  S.spark = 0;
+  S.grain = 0;
+  extra.length = 0;
+  forgetGestures();
+  newBus();
+}
+function filmTime() {
+  if (S.auto) return clockNow() - S.segClock;
+  return Math.min(END[S.stage], S.segT + (clockNow() - S.segClock));
+}
+function openStage(n) {
+  S.segT = END[n - 1];
+  S.segClock = clockNow();
+  S.stage = n;
+  S.pending = null;
+  S.holdSince = -1;
+  S.ignoreUntil = now() + 0.7;
+  openedAt = now();
+  forgetGestures();
+}
+function request(n) {
+  if (S.mode !== 'run' || S.auto || S.paused || n !== S.stage + 1) return;
+  if (S.T >= END[S.stage] - 1e-3) openStage(n);
+  else S.pending = { n, at: now() };
+}
+function twist() {
+  if (S.T > 2.1) S.twists.push(clockNow());
+}
+
+/* ---------- audio ---------- */
+let AC = null, bus = null, verb = null, comp = null, noiseBuf = null;
+function initAudio() {
+  const Ctor = window.AudioContext || window.webkitAudioContext;
+  if (!Ctor) return;
+  if (!AC) {
+    AC = new Ctor();
+    comp = AC.createDynamicsCompressor();
+    comp.threshold.value = -16;
+    comp.ratio.value = 4;
+    const master = AC.createGain();
+    master.gain.value = 1.3;
+    comp.connect(master);
+    master.connect(AC.destination);
+    const len = Math.floor(AC.sampleRate * 2.4);
+    const ir = AC.createBuffer(2, len, AC.sampleRate);
+    for (let c = 0; c < 2; c++) {
+      const d = ir.getChannelData(c);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 3);
+    }
+    verb = ir;
+    noiseBuf = AC.createBuffer(1, AC.sampleRate * 2, AC.sampleRate);
+    const nd = noiseBuf.getChannelData(0);
+    for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  }
+  AC.resume();
+  newBus();
+}
+function newBus() {
+  if (!AC) return;
+  if (bus) {
+    bus.out.forEach(n => n.disconnect());
+    bus.input.disconnect();
+  }
+  const input = AC.createGain();
+  const dry = AC.createGain();
+  dry.gain.value = 0.85;
+  const conv = AC.createConvolver();
+  conv.buffer = verb;
+  const wet = AC.createGain();
+  wet.gain.value = 0.32;
+  input.connect(dry);
+  input.connect(conv);
+  conv.connect(wet);
+  dry.connect(comp);
+  wet.connect(comp);
+  bus = { input, out: [dry, wet] };
+}
+function envGain(t, peak, attack, decay, pan) {
+  const g = AC.createGain();
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(peak, t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+  if (pan && AC.createStereoPanner) {
+    const p = AC.createStereoPanner();
+    p.pan.value = pan;
+    g.connect(p);
+    p.connect(bus.input);
+  } else {
+    g.connect(bus.input);
+  }
+  return g;
+}
+function tone(t, f0, f1, dur, peak, attack, type = 'sine', pan = 0) {
+  const o = AC.createOscillator();
+  o.type = type;
+  o.frequency.setValueAtTime(f0, t);
+  if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = envGain(t, peak, attack, Math.max(0.02, dur - attack), pan);
+  o.connect(g);
+  o.start(t);
+  o.stop(t + dur + 0.05);
+}
+function bell(t, f, vol, dur = 1.2, pan = 0) {
+  [[1, 1], [2.76, 0.2], [5.4, 0.07]].forEach(([m, lv]) => {
+    if (f * m < 18000) tone(t, f * m, f * m, dur / Math.sqrt(m), vol * lv, 0.004, 'sine', pan);
+  });
+}
+function noise(t, dur, f0, f1, q, peak, attack, pan = 0) {
+  const src = AC.createBufferSource();
+  src.buffer = noiseBuf;
+  src.loop = true;
+  const bp = AC.createBiquadFilter();
+  bp.type = 'bandpass';
+  bp.Q.value = q;
+  bp.frequency.setValueAtTime(f0, t);
+  bp.frequency.exponentialRampToValueAtTime(f1, t + dur);
+  const g = envGain(t, peak, attack, Math.max(0.01, dur - attack), pan);
+  src.connect(bp);
+  bp.connect(g);
+  src.start(t, Math.random());
+  src.stop(t + dur + 0.05);
+}
+const PENTA = [0, 2, 4, 7, 9];
+const note = i => 523.25 * Math.pow(2, (PENTA[mod(i, 5)] + 12 * Math.floor(i / 5)) / 12);
+
+function leaves(t) {
+  const dur = 3.6;
+  [[3200, 1.6, 0.05], [6200, 2.5, 0.032]].forEach(([freq, q, peak], k) => {
+    const src = AC.createBufferSource();
+    src.buffer = noiseBuf;
+    src.loop = true;
+    const bp = AC.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = freq;
+    bp.Q.value = q;
+    const flutter = AC.createGain();
+    flutter.gain.setValueAtTime(0.5, t);
+    for (let x = 0.04; x < dur; x += 0.03 + Math.random() * 0.07) {
+      flutter.gain.linearRampToValueAtTime(0.1 + Math.random() * 0.9, t + x);
+    }
+    const swell = AC.createGain();
+    swell.gain.setValueAtTime(0, t);
+    swell.gain.linearRampToValueAtTime(peak, t + 0.9);
+    swell.gain.setValueAtTime(peak, t + dur - 1);
+    swell.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(bp);
+    bp.connect(flutter);
+    flutter.connect(swell);
+    swell.connect(bus.input);
+    src.start(t, k * 0.7);
+    src.stop(t + dur + 0.05);
+  });
+}
+
+const CUES = [
+  [0.05, t => {
+    tone(t, 2400, 620, 0.34, 0.09, 0.03);
+    bell(t, note(12), 0.08);
+  }],
+  [0.39, t => {
+    tone(t, 120, 44, 0.5, 0.5, 0.012);
+    noise(t, 1.2, 300, 2600, 0.8, 0.16, 0.25);
+    bell(t, note(-5), 0.14, 2.6, -0.3);
+    bell(t, note(-2), 0.11, 2.6, 0.3);
+    [10, 12, 14].forEach((n, i) => bell(t + 0.2 + i * 0.13, note(n), 0.05, 0.9, i * 0.4 - 0.4));
+  }],
+  [1.05, t => {
+    for (let i = 0; i < 6; i++) {
+      const s = t + i * 0.07, f = 180 + i * 28;
+      tone(s, f, f * 0.8, 0.09, 0.2, 0.004, 'triangle');
+      noise(s, 0.035, 1400, 1100, 2, 0.07, 0.002);
+    }
+  }],
+  [1.5, t => {
+    noise(t, 0.62, 400, 3800, 1.4, 0.17, 0.4);
+    tone(t, 330, 990, 0.6, 0.08, 0.3);
+    bell(t + 0.6, note(8), 0.14, 1.4);
+  }],
+  [2.1, t => leaves(t)],
+  [5.6, t => {
+    for (let i = 0; i < 5; i++) bell(t + i * 0.07, note(5 + i), 0.07, 0.6);
+    [5, 7, 9, 12].forEach((n, i) => bell(t + 0.38, note(n), 0.11, 2.4, i % 2 ? 0.6 : -0.6));
+    noise(t + 0.38, 1.3, 7000, 8500, 1.2, 0.05, 0.1);
+  }],
+  [6.25, t => {
+    noise(t, 1.4, 4200, 500, 1.6, 0.11, 0.15);
+    for (let i = 0; i < 24; i++) bell(t + i * 3 / 24, note(16 - Math.floor(i * 0.7)), 0.055, 0.8, i % 2 ? 0.9 : -0.9);
+  }],
+  [9.25, t => {
+    [-5, -3, -2, 0].forEach(n => {
+      tone(t, note(n), note(n), 3, 0.07, 0.6);
+    });
+    bell(t, note(10), 0.1, 2);
+  }]
+];
+for (let i = 0; i < 5; i++) {
+  CUES.push([9.35 + 0.26 * i, t => {
+    const f = note(i) / 2;
+    tone(t, f, f * 3.2, 0.075, 0.18, 0.005);
+    noise(t, 0.03, 2500, 2000, 1.5, 0.09, 0.002);
+    bell(t + 0.07, note(5 + i), 0.11, 1.1);
+  }]);
+}
+CUES.push([10.85, t => {
+  for (let i = 0; i < 7; i++) bell(t + i * 0.08, note(5 + i), 0.08, 0.9, -0.9 + i * 0.3);
+  for (let i = 0; i < 8; i++) {
+    const s = t + 0.6 + i * 0.17, v = 1 - i * 0.1;
+    noise(s, 0.05, 6000, 6000, 3, 0.11 * v, 0.003);
+    [3300, 3370, 4180, 4235].forEach(f => bell(s, f, 0.018 * v, 0.14));
+  }
+}]);
+
+function runCues(prev, T) {
+  if (!AC || AC.state !== 'running' || T <= prev) return;
+  const t = AC.currentTime + 0.01;
+  for (const [at, fn] of CUES) if (prev < at && T >= at) fn(t);
+  if (T > 2.1 && prev < 5.7) {
+    const F = frontAt(T);
+    const step = Math.floor(Math.min(F, 1) * 40);
+    if (step > S.spark) {
+      S.spark = step;
+      if (Math.random() < 0.75) bell(t, note(5 + (Math.random() * 11 | 0)), 0.028, 0.7, Math.random() * 1.6 - 0.8);
+    }
+    const g = Math.floor(Math.min(F, 1) * 56);
+    if (g > S.grain) {
+      S.grain = g;
+      const f = 2800 + Math.random() * 3200;
+      noise(t + Math.random() * 0.03, 0.05, f, f * 0.95, 3, 0.04, 0.004, Math.random() - 0.5);
+    }
+  }
+}
+
+/* ---------- camera and hand tracking ---------- */
+const video = document.createElement('video');
+video.muted = true;
+video.playsInline = true;
+const sendCv = document.createElement('canvas');
+let videoOn = false, trackReady = false, openedAt = -9, starting = false;
+let hands = null, camOn = false, sending = false, lastSend = 0, seen = [], failures = 0;
+
+function goAuto() {
+  if (S.auto) return;
+  resetFilm();
+  S.auto = true;
+  camOn = false;
+}
+async function startCamera() {
+  if (starting) return;
+  starting = true;
+  try {
+    if (!videoOn) {
+      if (!navigator.mediaDevices) throw new Error('this page is not allowed to use a camera');
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' }, audio: false });
+      video.srcObject = stream;
+      await video.play();
+      videoOn = true;
+    }
+    if (!window.Hands) throw new Error('the hand-tracking library did not load, check the internet connection and reload');
+    if (!hands) {
+      hands = new window.Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+      hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+      hands.onResults(r => {
+        trackReady = true;
+        onResults(r);
+      });
+    }
+    failures = 0;
+    camOn = true;
+  } catch (e) {
+    console.warn('Camera control is off:', e.name, e.message);
+    goAuto();
+  }
+  starting = false;
+}
+/* from the self-playing fallback, a click or the C key tries the camera again */
+function retryCamera() {
+  if (S.mode !== 'run' || !S.auto || starting) return;
+  if (S.paused) togglePause();
+  S.auto = false;
+  resetFilm();
+  startCamera();
+}
+function pumpCamera() {
+  if (!camOn || sending || S.paused || video.readyState < 2) return;
+  const t = now();
+  if (t - lastSend < 1 / 18) return;
+  lastSend = t;
+  sending = true;
+  sendCv.width = 480;
+  sendCv.height = Math.round(480 * video.videoHeight / video.videoWidth);
+  sendCv.getContext('2d').drawImage(video, 0, 0, sendCv.width, sendCv.height);
+  hands.send({ image: sendCv }).then(() => {
+    sending = false;
+    failures = 0;
+  }).catch(() => {
+    sending = false;
+    if (++failures > 5) goAuto();
+  });
+}
+
+/* ---------- gestures ---------- */
+let tracks = [];
+const G = { both: 0, heart: 0, armed: true, stillAt: 0, anchor: null, twistCool: 0 };
+const snowHand = { rate: 0, x: 0, y: 0, last: -99, acc: 0, prevClock: 0 };
+
+function forgetGestures() {
+  for (const k of tracks) {
+    k.path = [];
+    k.snap = [];
+    k.twist = [];
+    k.fistAt = -9;
+  }
+  G.both = 0;
+  G.heart = 0;
+  G.armed = false;
+  G.anchor = null;
+  G.stillAt = now();
+}
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const dist3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+
+function analyse(lm, asp) {
+  const p = lm.map(q => ({ x: (1 - q.x) * asp, y: q.y, z: q.z * asp, rx: q.x, rz: q.z }));
+  const side = Math.min(asp, 1);
+  const toWin = q => ({ u: (q.x - (asp - side) / 2) / side, v: (q.y - (1 - side) / 2) / side });
+  const win = toWin(p[9]);
+  if (win.u < 0 || win.u > 1 || win.v < 0 || win.v > 1) return null;
+  const size = Math.max(0.01, dist(p[0], p[9]));
+  const tips = [8, 12, 16, 20], pips = [6, 10, 14, 18], bases = [5, 9, 13, 17];
+  const ext = tips.map((t, i) => dist(p[t], p[0]) > dist(p[pips[i]], p[0]) * 1.15);
+  const folded = tips.map((t, i) => dist(p[t], p[0]) < dist(p[pips[i]], p[0]) * 1.07);
+  const thumb = dist(p[4], p[17]) > dist(p[2], p[17]) * 1.12;
+  const open = ext.filter(Boolean).length + (thumb ? 1 : 0) >= 4 && ext.filter(Boolean).length >= 3;
+  const fist = folded.every(Boolean);
+  const upright = bases.every(b => p[0].y - p[b].y > 0.3 * size);
+  const down = tips.filter((t, i) => p[t].y > p[0].y && p[t].y > p[bases[i]].y).length >= 3;
+  const high = win.v < 1 / 3 && p[8].y > p[5].y && p[12].y > p[9].y;
+  const pointing = upright && !open && p[5].y - p[8].y > 0.45 * size && !ext[2] && !ext[3];
+  const bent = tips.every((t, i) => {
+    const b = bases[i];
+    const chain = dist3(p[b], p[b + 1]) + dist3(p[b + 1], p[b + 2]) + dist3(p[b + 2], p[b + 3]);
+    return dist3(p[b], p[t]) < chain * 0.94;
+  });
+  return { p, win, size, open, fist, upright, snowy: down || high, pointing, bent, lm };
+}
+
+function circleDone(path, needOpen) {
+  const n = path.length;
+  if (n < 8) return false;
+  for (let s = n - 8; s >= 0; s--) {
+    let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9, size = 0, okOpen = 0;
+    for (let i = s; i < n; i++) {
+      const q = path[i];
+      x0 = Math.min(x0, q.x);
+      x1 = Math.max(x1, q.x);
+      y0 = Math.min(y0, q.y);
+      y1 = Math.max(y1, q.y);
+      size += q.size;
+      if (q.other) okOpen++;
+    }
+    size /= n - s;
+    if (x1 - x0 < 0.6 * size || y1 - y0 < 0.6 * size) continue;
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    let sum = 0, rad = 0, prev = null, bad = 0;
+    for (let i = s; i < n; i++) {
+      const q = path[i];
+      rad += Math.hypot(q.x - mx, q.y - my);
+      const a = Math.atan2(q.y - my, q.x - mx);
+      if (prev !== null) {
+        const d = mod(a - prev + Math.PI, TAU) - Math.PI;
+        if (Math.abs(d) > 2.2) bad++;
+        else sum += d;
+      }
+      prev = a;
+    }
+    rad /= n - s;
+    if (bad > 0 || rad < size / 3 || Math.abs(sum) < 4.6) continue;
+    if (needOpen) {
+      if (okOpen / (n - s) < 0.8) continue;
+      let ax = 1e9, bx = -1e9, ay = 1e9, by = -1e9;
+      for (let i = s; i < n; i++) {
+        const o = path[i].other;
+        if (!o) continue;
+        ax = Math.min(ax, o.x);
+        bx = Math.max(bx, o.x);
+        ay = Math.min(ay, o.y);
+        by = Math.max(by, o.y);
+      }
+      if (Math.hypot(bx - ax, by - ay) > 1.2 * size) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+function onResults(res) {
+  seen = [];
+  if (S.mode !== 'run' || S.auto || S.paused) return;
+  const t = now();
+  const asp = sendCv.width / sendCv.height;
+  const list = (res.multiHandLandmarks || []).map(lm => analyse(lm, asp)).filter(Boolean);
+  seen = list;
+
+  /* keep each hand's own history */
+  const used = new Set();
+  for (const h of list) {
+    let best = null, bd = 3 * h.size;
+    for (const k of tracks) {
+      if (used.has(k)) continue;
+      const d = Math.hypot(k.x - h.p[9].x, k.y - h.p[9].y);
+      if (d < bd) { bd = d; best = k; }
+    }
+    if (!best) {
+      best = { path: [], snap: [], twist: [], fistAt: -9 };
+      tracks.push(best);
+    }
+    used.add(best);
+    best.x = h.p[9].x;
+    best.y = h.p[9].y;
+    best.seen = t;
+    h.k = best;
+  }
+  tracks = tracks.filter(k => t - k.seen < 0.5);
+
+  /* snow hand */
+  for (const h of list) {
+    if (!h.snowy) continue;
+    const d = (dist(h.p[4], h.p[8]) + dist(h.p[4], h.p[12])) / 2 / h.size;
+    const k = h.k;
+    if (k.rubT !== undefined && t - k.rubT < 0.4 && t > k.rubT) {
+      const speed = Math.abs(d - k.rubD) / (t - k.rubT);
+      const target = speed > 0.2 ? Math.min(70, speed * 30) : 0;
+      snowHand.rate += (target - snowHand.rate) * 0.35;
+    }
+    k.rubT = t;
+    k.rubD = d;
+    snowHand.x = h.win.u;
+    snowHand.y = h.win.v;
+    snowHand.last = clockNow();
+  }
+
+  /* twist */
+  const others = list.filter(h => !h.snowy);
+  if (others.length === 1 && others[0].upright) {
+    const h = others[0];
+    const th = Math.atan2(h.lm[5].z - h.lm[17].z, h.lm[5].x - h.lm[17].x);
+    const k = h.k;
+    k.twist = k.twist.filter(q => t - q.t < 0.45);
+    if (t > G.twistCool && k.twist.some(q => (mod(th - q.th + Math.PI, TAU) - Math.PI) * S.twistDir > 0.7)) {
+      twist();
+      G.twistCool = t + 1.2;
+      k.twist = [];
+    }
+    k.twist.push({ t, th });
+  }
+
+  /* circle arming: the pointing hand has to rest or leave */
+  const pointer = list.find(h => h.pointing);
+  if (!pointer) {
+    if (t - G.stillAt > 0.4) G.armed = true;
+    G.anchor = null;
+  } else if (!G.armed) {
+    const tip = pointer.p[8];
+    if (!G.anchor || dist(G.anchor, tip) > 0.18 * pointer.size) {
+      G.anchor = tip;
+      G.stillAt = t;
+    } else if (t - G.stillAt > 0.4) {
+      G.armed = true;
+    }
+  } else {
+    G.stillAt = t;
+  }
+
+  if (t < S.ignoreUntil) return;
+  const next = S.stage + 1;
+  const finished = S.T >= END[S.stage] - 1e-3;
+  const up = list.filter(h => h.upright);
+
+  if (next === 1) {
+    for (const h of up) {
+      if (h.fist) h.k.fistAt = t;
+      else if (h.open && t - h.k.fistAt < 1) request(1);
+    }
+  } else if (next === 2 || next === 4) {
+    for (const h of up) {
+      if (!h.pointing || !G.armed) continue;
+      const other = up.find(o => o !== h && o.open && dist(o.p[9], h.p[9]) > 1.5 * h.size);
+      const k = h.k;
+      const last = k.path[k.path.length - 1];
+      if (last && t - last.t > 0.35) k.path = [];
+      k.path.push({ t, x: h.p[8].x, y: h.p[8].y, size: h.size, other: other ? { x: other.p[9].x, y: other.p[9].y } : null });
+      while (k.path.length && t - k.path[0].t > 1.8) k.path.shift();
+      if (circleDone(k.path, next === 2)) {
+        request(next);
+        k.path = [];
+        break;
+      }
+    }
+  } else if (next === 3) {
+    if (finished) {
+      for (const h of list) {
+        const k = h.k;
+        const len = dist(h.p[12], h.p[0]) / h.size;
+        const touch = dist(h.p[4], h.p[12]) / h.size < 0.5;
+        k.snap.push({ t, len, rest: h.upright && touch && len >= 1.25 });
+        while (k.snap.length && t - k.snap[0].t > 0.6) k.snap.shift();
+        const s = k.snap, n = s.length;
+        for (let back = 1; back <= 3 && n - back - 2 >= 0; back++) {
+          const a = s[n - back - 2], b = s[n - back - 1];
+          if (a.rest && b.rest && Math.max(a.len, b.len) - len >= 0.45 && !h.pointing) {
+            request(3);
+            k.snap = [];
+            break;
+          }
+        }
+      }
+    }
+  } else if (next === 5) {
+    const open = up.filter(h => h.open);
+    if (open.length === 2 && dist(open[0].p[9], open[1].p[9]) > 1.5 * (open[0].size + open[1].size) / 2) {
+      if (!G.both) G.both = t;
+      if (t - G.both > 0.3) request(5);
+    } else {
+      G.both = 0;
+    }
+  } else if (next === 6) {
+    let ok = false;
+    if (up.length === 2) {
+      const [a, b] = up;
+      const s = (a.size + b.size) / 2;
+      ok = dist(a.p[4], b.p[4]) < 0.6 * s &&
+        (dist(a.p[8], b.p[8]) < 0.6 * s || dist(a.p[12], b.p[12]) < 0.6 * s) &&
+        dist(a.p[0], b.p[0]) > 1.0 * s && a.bent && b.bent;
+    }
+    G.heart = ok ? G.heart + 1 : 0;
+    if (G.heart >= 4) request(6);
+  }
+}
+
+/* ---------- drawing: scene ---------- */
+function drawSnow(clock) {
+  for (let i = 0; i < snow.length; i++) {
+    const s = snow[i];
+    const y = frac(s.y + clock * s.sp) * ROWS;
+    const x = s.x * COLS + Math.sin(clock * 0.6 + s.ph) * s.sw;
+    put(x, y, '+', 0xf8faff, -1e6 + i, (s.a * 255) | 0);
+  }
+  /* snow made by the hand */
+  const dt = clamp(clock - snowHand.prevClock, 0, 0.1);
+  snowHand.prevClock = clock;
+  if (clock - snowHand.last < 1.2 && snowHand.rate > 1) {
+    snowHand.acc += snowHand.rate * dt;
+    while (snowHand.acc >= 1 && extra.length < 700) {
+      snowHand.acc -= 1;
+      extra.push({
+        x: OFF + snowHand.x * 124 + (Math.random() - 0.5) * 14,
+        y: snowHand.y * ROWS * 0.6 - 2 - Math.random() * 4,
+        t: clock,
+        sp: ROWS * (0.09 + Math.random() * 0.1)
+      });
+    }
+  }
+  for (let i = extra.length - 1; i >= 0; i--) {
+    const e = extra[i];
+    const y = e.y + (clock - e.t) * e.sp;
+    if (y > ROWS + 1) { extra[i] = extra[extra.length - 1]; extra.pop(); continue; }
+    put(e.x, y, i % 3 ? '+' : '*', 0xf8faff, 900);
+  }
+}
+
+function drawFalling(T, tick) {
+  if (T < 0.05 || T >= 0.39) return;
+  const p = (T - 0.05) / 0.34;
+  const y = -2 + (floorRow + 2) * p * p;
+  put(cx, y, '@', 0xfff6e0, 800);
+  for (let i = 1; i <= 22; i++) {
+    put(cx, y - i, i < 8 ? '#' : '|', 0xfff0d0, 799, (255 * (1 - i / 24)) | 0);
+  }
+  halo(cx, y, 9, 0.8, 0xfff0d0, tick);
+}
+
+function drawDisc(T, clock, rot) {
+  if (T < 0.39) return;
+  const rx = 0.8 * 124, ry = rx * AR * 0.28;
+  const spread = 1 - Math.pow(1 - clamp(T - 0.39), 2);
+  const flash = clock >= S.flashAt ? Math.exp(-(clock - S.flashAt) * 4) : 0;
+  const sweep = clock * 0.55;
+  const pulse = frac(clock * 0.32) * 1.1;
+  for (let j = Math.floor(floorRow - ry); j <= Math.ceil(floorRow + ry); j++) {
+    for (let i = 0; i < COLS; i++) {
+      const ex = (i - cx) / rx, ez = (j - floorRow) / ry;
+      const rho = Math.hypot(ex, ez);
+      if (rho > spread || rho > 1.02) continue;
+      const th = Math.atan2(ex, ez);
+      const a = th - rot;
+      const half = 0.55 * Math.hypot(ex / (rho + 1e-6) / rx, ez / (rho + 1e-6) / ry);
+      const ring = r => Math.abs(rho - r) < Math.max(0.008, half);
+      let pat = ring(0.99) || ring(0.885) || ring(0.55) || ring(0.15);
+      if (!pat && rho > 0.6 && rho < 0.86) {
+        pat = ring(0.62 + 0.22 * Math.sqrt(Math.abs(Math.sin(a * 8)))) || Math.abs(mod(a, TAU / 16) - TAU / 32) > TAU / 32 - 0.012 / rho;
+      }
+      if (!pat && rho > 0.16 && rho < 0.5) {
+        const d = Math.abs(mod(a + TAU / 16, TAU / 8) - TAU / 16) * rho;
+        pat = d < 0.012 || (Math.abs(rho - 0.36 - d * 0.9) < half * 0.8 && d < 0.07) || (Math.abs(rho - 0.26 - d * 0.9) < half * 0.8 && d < 0.05);
+      }
+      const h = hash(i - OFF, j, 41);
+      const edge = spread < 0.999 && rho > spread - 0.06;
+      if (h > (pat ? 0.96 : 0.7) && !edge) continue;
+      const sw = Math.pow(Math.max(0, Math.cos(th - sweep)), 8);
+      const pl = Math.max(0, 1 - Math.abs(rho - pulse) / 0.07);
+      let l = pat ? 56 + h * 14 : 28 + h * 14;
+      l += sw * 10 + pl * 9 + flash * 24;
+      if (edge) l = 82;
+      let ch = pat ? (h < 0.32 ? '#' : h < 0.64 ? '=' : '+') : '-';
+      if (edge) ch = '#';
+      put(i, j, ch, hsl(46, pat ? 34 : 18, l), -10000 + ez);
+    }
+  }
+
+  const since = T - 0.39;
+  if (since < 1) {
+    for (let k = 0; k < 3; k++) {
+      const r = (since - k * 0.12) * 1.25;
+      if (r <= 0 || r > 1.05) continue;
+      for (let q = 0; q < 520; q++) {
+        const th = q / 520 * TAU;
+        for (let w = 0; w < 3; w++) {
+          const rr = r - w * 0.012;
+          put(cx + Math.sin(th) * rr * rx, floorRow + Math.cos(th) * rr * ry, '#', hsl(46, 60, 88 - since * 30), -9000 + k, (255 * (1 - since)) | 0);
+        }
+      }
+    }
+    for (let i = 0; i < 80; i++) {
+      const th = hash(i, 51) * TAU, sp = 10 + hash(i, 52) * 40, up = 14 + hash(i, 53) * 34;
+      const life = 0.55 + hash(i, 54) * 0.45;
+      if (since > life) continue;
+      const x = cx + Math.sin(th) * sp * since;
+      const y = floorRow + Math.cos(th) * sp * since * AR * 0.28 - (up * since - 46 * since * since) * AR;
+      const u = since / life;
+      put(x, y, u < 0.4 ? '*' : u < 0.75 ? '+' : '.', hsl(44, 80, 86 - u * 20), 700);
+    }
+  }
+  if (T > 1.2) {
+    for (let i = 0; i < 26; i++) {
+      const u = frac(hash(i, 61) + clock * (0.1 + hash(i, 62) * 0.08));
+      const th = hash(i, 63) * TAU + rot;
+      put(cx + Math.sin(th) * rx * 0.55, floorRow + Math.cos(th) * ry * 0.95 - u * 12, u < 0.6 ? '+' : '.', hsl(46, 55, 74), Math.cos(th) * 40, (255 * Math.sin(u * Math.PI)) | 0);
+    }
+  }
+}
+
+function drawTrunk(T) {
+  if (T < 1.05) return;
+  const grow = clamp((T - 1.05) / 0.45);
+  const full = floorRow - (baseRow - 0.13 * treeH);
+  const top = floorRow - full * grow;
+  const gl = '#8%@';
+  for (let j = Math.floor(floorRow); j >= Math.round(top); j--) {
+    const up = (floorRow - j) / full;
+    const hw = 3.8 + 2.2 * Math.pow(1 - clamp(up / 0.35), 2);
+    for (let i = Math.ceil(cx - hw); i <= cx + hw; i++) {
+      const u = (i - cx) / hw;
+      let l = 2 + 13 * Math.pow(clamp(1 - Math.abs(u + 0.32) / 1.25), 1.3);
+      if (grow < 1 && j - top < 2) l += 6;
+      put(i, j, gl[(hash(i - OFF, j, 71) * 4) | 0], hsl(20, 46, l), 4 * Math.sqrt(Math.max(0, 1 - u * u)));
+    }
+  }
+}
+
+/* ---------- drawing: reindeer ---------- */
+const POSE_FRONT = [[0.95, 0.75], [0.2, 0.05], [-0.65, -0.95], [0.55, -1.15]];
+const POSE_HIND = [[0.85, 0.05], [0.45, -0.45], [-0.45, -1.2], [0.75, -0.95]];
+function pose(set, ph) {
+  const p = frac(ph) * 4, i = Math.floor(p), t = smooth(0, 1, p - i);
+  const a = set[i % 4], b = set[(i + 1) % 4];
+  return [lerp(a[0], b[0], t), lerp(a[1], b[1], t)];
+}
+let deer = null;
+function buildDeer(T, tick) {
+  deerD.fill(99);
+  deer = null;
+  if (T < 10.85) return;
+  const k = clamp((T - 10.85) / 1.4);
+  const scale = Math.max(0.02, easeOutBack(k) * 1.12);
+  const run = T * 1.05;
+  const bob = Math.sin(run * TAU * 2) * 0.55;
+  const nod = Math.sin(run * TAU * 2 - 1) * 0.45;
+  const E = [], C = [];
+  const ell = (x, y, rx, ry, rot) => E.push([x, y + bob, rx, ry, Math.cos(rot), Math.sin(rot)]);
+  const cap = (ax, ay, bx, by, r1, r2) => C.push([ax, ay + bob, bx, by + bob, r1, r2]);
+  ell(3.8, 0.2, 5.4, 4.1, 0.2);
+  ell(-1, -0.2, 6.4, 3.3, 0);
+  ell(-5.8, 0.4, 4.8, 3.7, -0.15);
+  cap(5.6, 1.6, 8.4, 5 + nod * 0.5, 2.7, 1.8);
+  cap(8.4, 5 + nod * 0.5, 9.8, 7.4 + nod, 1.8, 1.45);
+  ell(10.8, 8.1 + nod, 2.6, 1.8, -0.3);
+  cap(11.8, 7.8 + nod, 14.6, 6.5 + nod, 1.45, 0.75);
+  cap(9.4, 9 + nod, 7, 10.2 + nod, 0.8, 0.35);
+  cap(-9.8, 2, -12.6, 4.8 + nod, 1.3, 0.45);
+  /* two antlers, one swept back and one forward, three tines each */
+  const y = nod * 1.2;
+  for (const [bx, mx, tx, dir] of [[9.8, 6.8, 6.2, -1], [11.4, 13, 12.4, 1]]) {
+    cap(bx, 9.6 + y, mx, 13.2 + y, 0.55, 0.45);
+    cap(mx, 13.2 + y, tx, 17 + y, 0.45, 0.35);
+    cap((bx + mx) / 2, 11.4 + y, (bx + mx) / 2 + dir * 3, 11.9 + y, 0.4, 0.3);
+    cap(mx, 13.2 + y, mx + dir * 3, 14.6 + y, 0.4, 0.3);
+    cap((mx + tx) / 2, 15.1 + y, (mx + tx) / 2 + dir * 2.4, 17 + y, 0.4, 0.3);
+  }
+  /* diagonal pairs (near front with far hind) share a phase */
+  const legs = [
+    [5.4, -1.8, POSE_FRONT, 0], [3.4, -1.6, POSE_FRONT, 0.5],
+    [-5.6, -1.4, POSE_HIND, 0.5], [-7.4, -1.2, POSE_HIND, 0]
+  ];
+  for (const [hx, hy, set, off] of legs) {
+    const [a1, a2] = pose(set, run + off);
+    const kx = hx + Math.sin(a1) * 5.4, ky = hy - Math.cos(a1) * 5.4;
+    cap(hx, hy, kx, ky, 1.7, 0.85);
+    cap(kx, ky, kx + Math.sin(a2) * 5.6, ky - Math.cos(a2) * 5.6, 0.85, 0.55);
+  }
+  const mid = smooth(0, 1, k);
+  const dx0 = cx - 0.8 * scale;
+  const dy0 = lerp(baseRow - 0.42 * treeH, baseRow - 0.2 * treeH, mid);
+  const reach = 20 * scale + 6;
+  const x0 = Math.max(0, Math.floor(dx0 - reach)), x1 = Math.min(COLS - 1, Math.ceil(dx0 + reach));
+  const y0 = Math.max(0, Math.floor(dy0 - (reach + 4) * AR)), y1 = Math.min(ROWS - 1, Math.ceil(dy0 + reach * AR));
+  for (let j = y0; j <= y1; j++) {
+    for (let i = x0; i <= x1; i++) {
+      const px = (i - dx0) / scale, py = (dy0 - j) / AR / scale + 1;
+      let d = 99;
+      for (const e of E) {
+        const qx = px - e[0], qy = py - e[1];
+        const lx = qx * e[4] + qy * e[5], ly = -qx * e[5] + qy * e[4];
+        d = Math.min(d, (Math.hypot(lx / e[2], ly / e[3]) - 1) * Math.min(e[2], e[3]));
+      }
+      for (const c of C) {
+        const vx = c[2] - c[0], vy = c[3] - c[1], wx = px - c[0], wy = py - c[1];
+        const h = clamp((wx * vx + wy * vy) / (vx * vx + vy * vy));
+        d = Math.min(d, Math.hypot(wx - vx * h, wy - vy * h) - lerp(c[4], c[5], h));
+      }
+      deerD[j * COLS + i] = d * scale;
+    }
+  }
+  deer = { x0, x1, y0, y1 };
+}
+function drawDeer(clock) {
+  if (!deer) return;
+  const tw = Math.floor(clock * 5);
+  for (let j = deer.y0; j <= deer.y1; j++) {
+    for (let i = deer.x0; i <= deer.x1; i++) {
+      const d = deerD[j * COLS + i];
+      if (d > 0.2) continue;
+      const h = hash(i - OFF, j, 81);
+      if (d > -1.05) {
+        put(i, j, h < 0.5 ? '@' : h < 0.8 ? '#' : '8', 0xffffff, 2000);
+      } else {
+        const r = hash(i - OFF, j, 90 + mod(tw + ((h * 9) | 0), 7));
+        if (r < 0.5) put(i, j, r < 0.14 ? '+' : r < 0.22 ? '*' : r < 0.36 ? 'x' : ':', hsl(210, 45, 78 + r * 30), 2000);
+      }
+    }
+  }
+}
+
+/* ---------- drawing: tree ---------- */
+const BODY_GLYPH = ['8', '&', '%', '#', '@'];
+const FROST = hsl(46, 4, 97);
+
+function drawTree(T, TT, clock, rot, tick) {
+  if (T <= 2.1) return;
+  const F = frontAt(T);
+  const sr = Math.sin(rot), cr = Math.cos(rot);
+  winPt.fill(-1);
+  winZ.fill(-1e9);
+  for (let p = 0; p < NB; p++) {
+    if (bF[p] > F) continue;
+    let r = bR[p];
+    const e = (TT - bTc[p]) * 2.4;
+    if (e < 1) r *= e <= 0 ? 0.12 : 0.12 + 0.88 * e * (2 - e);
+    const s = bS[p] * cr + bC[p] * sr, c = bC[p] * cr - bS[p] * sr;
+    const z = r * c;
+    const i = (cx + r * s + 0.5) | 0;
+    const j = (baseRow - (bF[p] - bDr[p]) * treeH + z * tilt + 0.5) | 0;
+    if (i < 0 || j < 0 || i >= COLS || j >= ROWS) continue;
+    const k = j * COLS + i;
+    if (z > winZ[k]) {
+      winZ[k] = z;
+      winPt[k] = p;
+    }
+  }
+  const sparkTick = Math.floor(clock * 7);
+  for (let k = 0; k < N; k++) {
+    const p = winPt[k];
+    if (p < 0) continue;
+    const s = bS[p] * cr + bC[p] * sr, c = bC[p] * cr - bS[p] * sr;
+    const dl = -0.82 * s + 0.57 * c;
+    const lit = 0.12 + 0.95 * Math.pow(smooth(-0.55, 1.05, dl), 1.35);
+    const age = TT - bTc[p];
+    const hi = clamp((age - 0.3) / 0.9);
+    const full = clamp(bB[p] * lit);
+    const v = lerp(Math.min(0.34, 0.12 + full * 0.4), full, hi);
+    let col = hsl(150 + bHue[p], 72 - 22 * v, 4 + 62 * v);
+    const fr = bFrost[p] * smooth(0.15, 0.85, dl) * hi;
+    if (fr > 0.05) col = mix(col, FROST, clamp(fr * 1.25));
+    if (bTip[p] && T > bOn[p]) {
+      const h = rampHue(bA[p] / TAU * 2 + bF[p] * 1.7);
+      col = mix(col, lightCol(h, 58), 0.55 * clamp((T - bOn[p]) * 2));
+    }
+    let band = v < 0.13 ? 0 : v < 0.25 ? 1 : v < 0.4 ? 2 : v < 0.58 ? 3 : 4;
+    const i = k % COLS, j = (k / COLS) | 0;
+    band = clamp(band + (hash(i - OFF, j, 5) < 0.16 ? bNb[p] || 1 : 0), 0, 4);
+    let ch = age < 0.25 ? '#' : BODY_GLYPH[band];
+    if (fr > 0.6) ch = '@';
+    if (hash(p, sparkTick) < 0.0005) {
+      ch = '*';
+      col = 0xffffff;
+    }
+    if (deerD[k] < 5) col = mix(0x0a1410, col, 0.2);
+    put(i, j, ch, col, winZ[k]);
+  }
+
+  /* baubles */
+  for (const b of baubles) {
+    const age = TT - crossT(b.f) - 0.1;
+    if (age <= 0 || b.f > F) continue;
+    const phi = b.a + rot, z = b.r * Math.cos(phi);
+    if (z < -b.r * 0.25) continue;
+    const x = Math.round(cx + b.r * Math.sin(phi));
+    const drop = (1 - easeOutBack(clamp(age / 0.45))) * -3;
+    const y = Math.round(baseRow - (b.f - b.dr) * treeH + z * tilt + drop);
+    const lit = smooth(-0.6, 1, -0.82 * Math.sin(phi) + 0.57 * Math.cos(phi));
+    const rows = ['@@@', '@O@'];
+    for (let dy = 0; dy < 2; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        const k = (y + dy) * COLS + x + dx;
+        const shine = dx === -1 && dy === 0;
+        let col = shine ? 0xfff6f4 : hsl(354, 80, 27 + lit * 30 - dx * 5 - dy * 5);
+        if (deerD[k] < 5) col = mix(0x0a1410, col, 0.2);
+        put(x + dx, y + dy, shine ? '*' : rows[dy][dx + 1], col, z + 2.5);
+      }
+    }
+  }
+
+  drawLights(T, clock, sr, cr, tick);
+}
+
+function drawLights(T, clock, sr, cr) {
+  if (T < 6.25) return;
+  for (let p = 0; p < NL; p++) {
+    const age = T - lOn[p];
+    if (age < 0) continue;
+    const a = lA[p];
+    const phi = Math.sin(a) * cr + Math.cos(a) * sr, c = Math.cos(a) * cr - Math.sin(a) * sr;
+    const r = lR[p], z = r * c + 1.2;
+    const x = Math.round(cx + r * phi);
+    const y = Math.round(baseRow - (lF[p] - lDr[p]) * treeH + r * c * tilt);
+    if (x < 0 || y < 0 || x >= COLS || y >= ROWS) continue;
+    const k = y * COLS + x;
+    if (deerD[k] < 5 || z < gZ[k]) continue;
+    const tw = 0.5 + 0.5 * Math.sin(clock * 3.4 + lPh[p]);
+    const hit = clamp(1 - age / 0.4);
+    let col;
+    if (lGold[p]) col = hsl(42, 66, 50 + tw * 14 + hit * 30);
+    else col = lightCol(rampHue(a / TAU * 2 + lF[p] * 1.7), 55 + tw * 9 + hit * 30);
+    put(x, y, hit > 0.5 ? '@' : '@o*0'[lGl[p]], col, z);
+  }
+}
+
+/* ---------- drawing: growth ring ---------- */
+function drawRing(T, clock, tick) {
+  if (T < 1.5 || T >= 5.82) return;
+  const F = frontAt(T);
+  const shrink = smooth(5.6, 5.8, T);
+  const f = lerp(clamp(F + 0.025), 1, shrink);
+  const y0 = baseRow - f * treeH;
+  const base = (envR(Math.min(F, 0.96)) * 1.14 + 2) * (1 - shrink) * (1 + 0.035 * Math.sin(clock * 7));
+  const swept = clamp((T - 1.5) / 0.6) * TAU;
+  const spin = -clock * 1.3;
+  const inSweep = th => swept >= TAU - 1e-3 || mod(th - Math.PI, TAU) <= swept;
+  for (let ring = 0; ring < 4; ring++) {
+    const rr = base * (1 + ring * 0.095);
+    const n = Math.max(12, Math.ceil(rr * 9));
+    for (let q = 0; q < n; q++) {
+      const th = q / n * TAU;
+      if (!inSweep(th)) continue;
+      const z = rr * Math.cos(th);
+      const x = cx + rr * Math.sin(th), y = y0 + z * tilt * 1.5;
+      if (ring === 0) {
+        put(x, y, '#', 0xfffdf4, z + 3);
+        put(x, y - 1, '#', 0xfff4dc, z + 2.9, 170);
+        put(x, y - 2, '#', 0xffe9c4, z + 2.8, 80);
+      } else {
+        const hue = rampHue((th + spin) / TAU * 2 + clock * 0.2 + ring * 0.13);
+        put(x, y, '#', lightCol(hue, 66), z + 2, [0, 200, 140, 85][ring]);
+      }
+    }
+  }
+  if (swept < TAU - 1e-3) {
+    const th = Math.PI + swept;
+    put(cx + base * Math.sin(th), y0 + base * Math.cos(th) * tilt * 1.5, '@', 0xffffff, 600);
+    halo(cx + base * Math.sin(th), y0 + base * Math.cos(th) * tilt * 1.5, 6, 0.8, 0xfff4dc, tick);
+  }
+  if (T > 2.1 && shrink < 1) {
+    for (let w = 0; w < 3; w++) {
+      const u = frac(clock * 1.1 + w / 3);
+      const rr = base * (1.3 + u * 0.35);
+      for (let q = 0; q < 110; q++) {
+        const th = q / 110 * TAU + w;
+        put(cx + rr * Math.sin(th), y0 + rr * Math.cos(th) * tilt * 1.5, u < 0.5 ? ':' : '.', 0xe8ecff, rr * Math.cos(th), (200 * (1 - u)) | 0);
+      }
+    }
+    for (let i = 0; i < 54; i++) {
+      const cyc = clock * 1.15 + hash(i, 101);
+      const u = frac(cyc), n = Math.floor(cyc);
+      const th = hash(i, n, 102) * TAU;
+      const rr = base + u * (8 + hash(i, n, 103) * 14);
+      const z = rr * Math.cos(th);
+      const y = y0 + z * tilt - (u * 9 - u * u * 17) * AR;
+      put(cx + rr * Math.sin(th), y, u < 0.35 ? '*' : u < 0.7 ? '+' : '.', PASTEL[i % 6], z + 4, (255 * (1 - u * 0.6)) | 0);
+    }
+    for (let i = 0; i < 14; i++) {
+      const u = frac(clock * 0.9 + hash(i, 111));
+      put(cx + (hash(i, 112) - 0.5) * base * 0.8, y0 - u * 9, u < 0.5 ? '+' : '.', 0xfff8e6, 500, (255 * (1 - u)) | 0);
+    }
+  }
+}
+
+/* ---------- drawing: star ---------- */
+function drawStar(T, clock, tick) {
+  if (T < 5.6) return;
+  const x = Math.round(cx), y = Math.round(tipRow - 2);
+  const breathe = 0.5 + 0.5 * Math.sin(clock * 1.6);
+  const gl = Math.pow(Math.max(0, Math.cos(mod(clock, 3.6) / 3.6 * TAU)), 40);
+  const col = hsl(44, 66, 71 + breathe * 5 + gl * 12);
+  const bright = hsl(44, 66, 80 + gl * 12);
+  const Z = 1500;
+  if (T < 5.92) {
+    put(x - 1, y, '#', col, Z);
+    put(x, y, '@', bright, Z);
+    put(x + 1, y, '#', col, Z);
+    halo(x, y, 6, 0.6, col, tick);
+    return;
+  }
+  const rows = ['  ###  ', '##@@@##', '  ###  '];
+  for (let j = 0; j < 3; j++) {
+    for (let i = 0; i < 7; i++) {
+      const c = rows[j][i];
+      if (c !== ' ') put(x - 3 + i, y - 1 + j, c, c === '@' ? bright : col, Z + 1);
+    }
+  }
+  const open = 1 - Math.pow(1 - clamp((T - 5.95) / 0.3), 3);
+  const reach = (13 + breathe * 0.8 + gl * 2) * open;
+  for (let q = 0; q < 8; q++) {
+    const a = q * Math.PI / 4;
+    const diag = q % 2 === 1;
+    const len = diag ? reach * 0.55 : reach;
+    const ux = Math.cos(a), uy = Math.sin(a);
+    const ch = diag ? (ux * uy > 0 ? '\\' : '/') : (Math.abs(ux) > 0.5 ? '-' : '|');
+    for (let d = 3; d <= len; d += 0.8) {
+      const end = d > len - 1.7;
+      put(x + ux * d, y + uy * d * AR, end ? (d > len - 0.9 ? '.' : ':') : ch, col, Z);
+    }
+  }
+  if (open > 0.6) {
+    for (let q = 0; q < 8; q++) {
+      const a = q * Math.PI / 4 + Math.PI / 8 + clock * 0.22;
+      for (let d = 5; d <= 9; d += 2) put(x + Math.cos(a) * d, y + Math.sin(a) * d * AR, '.', bright, Z - 1);
+    }
+    for (let q = 0; q < 16; q++) {
+      const a = q / 16 * TAU - clock * 0.45;
+      put(x + Math.cos(a) * 11, y + Math.sin(a) * 11 * AR, q % 2 ? '+' : '*', PASTEL[q % 6], Z - 2, (170 + 80 * Math.sin(clock * 2 + q)) | 0);
+    }
+  }
+  halo(x, y, 12 + gl * 4, 0.55 + gl * 0.25, col, tick);
+}
+
+/* ---------- drawing: comets ---------- */
+function cometPoint(j, p, rot) {
+  const f = 1 - p * COMET_SPAN;
+  const r = envR(f) * 1.1 + 1;
+  const phi = j * Math.PI + p * 4 * TAU + rot;
+  const z = r * Math.cos(phi);
+  return { x: cx + r * Math.sin(phi), y: baseRow - f * treeH + z * tilt, z };
+}
+function drawComets(T, clock, rot, tick) {
+  if (T < 6.25 || T >= 9.25) return;
+  const p = (T - 6.25) / 3;
+  const fade = 1 - smooth(0.87, 1, p);
+  for (let j = 0; j < 2; j++) {
+    for (let k = 109; k >= 1; k--) {
+      const u = k / 110;
+      const ps = p - u * 0.2;
+      if (ps < 0) continue;
+      const q = cometPoint(j, ps, rot);
+      const loose = clamp((u - 0.4) / 0.6);
+      q.x += (hash(k, j, 121) - 0.5) * loose * 6;
+      q.y += (hash(k, j, 122) - 0.5) * loose * 3 + loose * loose * 5;
+      const col = lightCol(rampHue(u * 0.9 + clock * 0.35 + j * 0.5), 68 - u * 14);
+      const ch = u < 0.22 ? '#' : u < 0.45 ? '*' : u < 0.72 ? '+' : '.';
+      const al = (255 * fade * (1 - u * 0.55)) | 0;
+      put(q.x, q.y, ch, col, q.z + 4, al);
+      if (u < 0.2) put(q.x, q.y + 1, ch, col, q.z + 4, al);
+    }
+    const h = cometPoint(j, p, rot);
+    const hue = lightCol(rampHue(clock * 0.35 + j * 0.5), 66);
+    const al = (255 * fade) | 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) put(h.x + dx, h.y + dy, '@', dx || dy ? hue : 0xffffff, h.z + 6, al);
+    }
+    const len = 3 + Math.sin(clock * 17 + j) * 1;
+    for (let d = 2; d <= len; d++) {
+      put(h.x + d, h.y, '-', hue, h.z + 5, al);
+      put(h.x - d, h.y, '-', hue, h.z + 5, al);
+    }
+    put(h.x, h.y - 2, '|', hue, h.z + 5, al);
+    put(h.x, h.y + 2, '|', hue, h.z + 5, al);
+    halo(h.x, h.y, 7, 0.75 * fade, hue, tick);
+  }
+}
+
+/* ---------- drawing: gifts, dust ---------- */
+function drawGifts(T, rot) {
+  for (let gi = 0; gi < 5; gi++) {
+    const g = gifts[gi];
+    const age = T - (9.35 + 0.26 * gi);
+    if (age <= 0) continue;
+    const sc = easeOutBack(clamp(age / 0.42));
+    const phi = g.a + rot, sp = Math.sin(phi), cp = Math.cos(phi);
+    const X = g.dist * TREE_R * sp, Z = g.dist * TREE_R * cp;
+    const nx = [sp, cp, -sp, -cp], nz = [cp, -sp, -cp, sp];
+    const shade = nz.map((z, i) => smooth(-0.35, 0.95, -0.82 * nx[i] + 0.57 * z));
+    for (let i = 0; i < g.n; i++) {
+      const face = g.face[i];
+      if (face < 4 && nz[face] < 0) continue;
+      const u = g.u[i] * sc, v = g.v[i] * sc, y = g.y[i] * sc;
+      const wx = X + u * cp + v * sp, wz = Z - u * sp + v * cp;
+      const col = g.rb[i] ? g.rib : g.box;
+      let l = col[2];
+      if (face === 4) l += 14;
+      else if (face === 5) l += 12;
+      else l = l * (0.26 + 0.9 * shade[face]);
+      put(cx + wx, floorRow + wz * AR * 0.28 - y * AR, g.gl[i], hsl(col[0], col[1], l), wz + y * 0.3 + (g.rb[i] ? 0.4 : 0));
+    }
+  }
+}
+function drawDust(T, clock, rot) {
+  const F = frontAt(T);
+  if (F < 0.3) return;
+  const fade = clamp((F - 0.3) * 4);
+  for (let i = 0; i < dust.length; i++) {
+    const d = dust[i];
+    const f = frac(d.f + clock * d.sp);
+    if (f > F) continue;
+    const r = envR(f) * 1.1 + 2 + d.o * 9;
+    const phi = d.a + clock * 0.28 + rot * 0.4;
+    const z = r * Math.cos(phi);
+    put(cx + r * Math.sin(phi), baseRow - f * treeH + z * tilt, d.o < 0.6 ? '.' : d.o < 0.88 ? '+' : '*', PASTEL[i % 6], z, (220 * fade * Math.sin(f * Math.PI)) | 0);
+  }
+}
+
+/* ---------- start screen ---------- */
+const FONT = {
+  P: ['####.', '#...#', '#...#', '####.', '#....', '#....', '#....'],
+  L: ['#....', '#....', '#....', '#....', '#....', '#....', '#####'],
+  A: ['.###.', '#...#', '#...#', '#####', '#...#', '#...#', '#...#'],
+  Y: ['#...#', '#...#', '.#.#.', '..#..', '..#..', '..#..', '..#..']
+};
+function drawPlay(clock) {
+  const word = 'PLAY';
+  const sx = 3, sy = 2;
+  const wide = (word.length * 6 - 1) * sx;
+  const x0 = OFF + Math.round((124 - wide) / 2), y0 = Math.round(ROWS * 0.5 - 3.5 * sy);
+  for (let c = 0; c < word.length; c++) {
+    FONT[word[c]].forEach((row, j) => {
+      for (let i = 0; i < 5; i++) {
+        if (row[i] !== '#') continue;
+        for (let a = 0; a < sx; a++) {
+          for (let b = 0; b < sy; b++) {
+            const x = x0 + (c * 6 + i) * sx + a, y = y0 + j * sy + b;
+            const tw = 0.5 + 0.5 * Math.sin(clock * 2.2 + hash(x - OFF, y) * TAU);
+            put(x, y, tw > 0.6 ? '@' : '#', hsl(44, 50, 74 + tw * 20), 1000);
+          }
+        }
+      }
+    });
+  }
+}
+
+/* ---------- compositing ---------- */
+const colourCache = new Map();
+function css(col, a) {
+  const key = (col >> 18 & 63) * 262144 + (col >> 10 & 63) * 4096 + (col >> 2 & 63) * 64 + (a >> 2);
+  let s = colourCache.get(key);
+  if (!s) {
+    s = 'rgba(' + (col >> 16 & 255) + ',' + (col >> 8 & 255) + ',' + (col & 255) + ',' + (a / 255).toFixed(3) + ')';
+    colourCache.set(key, s);
+  }
+  return s;
+}
+function composite() {
+  lctx.clearRect(0, 0, layer.width, layer.height);
+  lctx.font = 'bold ' + (0.95 * CH * DPR) + 'px Menlo, Consolas, "DejaVu Sans Mono", monospace';
+  lctx.textAlign = 'center';
+  lctx.textBaseline = 'middle';
+  let last = '';
+  for (let j = 0; j < ROWS; j++) {
+    const y = (j + 0.5) * CH * DPR;
+    for (let i = 0; i < COLS; i++) {
+      const k = j * COLS + i;
+      if (!gChr[k] || !gAlpha[k]) continue;
+      const s = css(gCol[k], gAlpha[k]);
+      if (s !== last) lctx.fillStyle = last = s;
+      lctx.fillText(gChr[k], (GX + (i + 0.5) * CW) * DPR, y);
+    }
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(layer, 0, 0);
+  /* bloom, blurred at quarter size to stay fast */
+  const passes = [[blurA, actx2, 0.006, 0.4], [blurB, bctx2, 0.02, 0.12]];
+  for (const [cv, c, radius, alpha] of passes) {
+    c.clearRect(0, 0, cv.width, cv.height);
+    c.filter = 'blur(' + Math.max(0.5, radius * PW * DPR / 4) + 'px)';
+    c.drawImage(layer, 0, 0, cv.width, cv.height);
+    c.filter = 'none';
+    ctx.globalCompositeOperation = 'screen';
+    ctx.globalAlpha = alpha;
+    ctx.drawImage(cv, 0, 0, canvas.width, canvas.height);
+  }
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.globalAlpha = 1;
+}
+
+const BONES = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14], [14, 15], [15, 16], [13, 17], [0, 17], [17, 18], [18, 19], [19, 20]];
+function drawCamera() {
+  if (!videoOn || video.readyState < 2) return;
+  const size = 0.26 * PW * DPR, m = 0.025 * PW * DPR;
+  const x = (PX + PW) * DPR - size - m, y = m;
+  const vw = video.videoWidth, vh = video.videoHeight, side = Math.min(vw, vh);
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, size * 0.08);
+  ctx.clip();
+  ctx.translate(x + size, y);
+  ctx.scale(-1, 1);
+  ctx.drawImage(video, (vw - side) / 2, (vh - side) / 2, side, side, 0, 0, size, size);
+  ctx.restore();
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, size * 0.08);
+  ctx.clip();
+  const asp = vw / vh, sq = Math.min(asp, 1);
+  for (const h of seen) {
+    const P = h.p.map(q => [x + (q.x - (asp - sq) / 2) / sq * size, y + (q.y - (1 - sq) / 2) / sq * size]);
+    ctx.strokeStyle = 'rgba(235,233,221,0.55)';
+    ctx.lineWidth = Math.max(1, size * 0.008);
+    ctx.beginPath();
+    for (const [a, b] of BONES) {
+      ctx.moveTo(P[a][0], P[a][1]);
+      ctx.lineTo(P[b][0], P[b][1]);
+    }
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(235,233,221,0.95)';
+    ctx.beginPath();
+    P.forEach((q, i) => {
+      const r = size * (i && i % 4 === 0 ? 0.02 : 0.012);
+      ctx.roundRect(q[0] - r, q[1] - r, r * 2, r * 2, r);
+    });
+    ctx.fill();
+  }
+  ctx.restore();
+  /* dim until tracking is live, gold for a moment when a gesture is accepted */
+  const hit = now() - openedAt < 0.6;
+  ctx.strokeStyle = hit ? 'rgba(255,214,120,1)' : trackReady && camOn ? 'rgba(255,255,255,0.85)' : 'rgba(255,255,255,0.3)';
+  ctx.lineWidth = Math.max(1, (hit ? 4 : 1.5) * DPR);
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, size * 0.08);
+  ctx.stroke();
+}
+
+/* ---------- main loop ---------- */
+function frame() {
+  requestAnimationFrame(frame);
+  pumpCamera();
+  const clock = clockNow();
+  const running = S.mode === 'run';
+  if (running && !S.paused) {
+    S.T = filmTime();
+    runCues(S.prevT, S.T);
+    if (S.prevT < 9.15 && S.T >= 9.15) S.flashAt = clock;
+    S.prevT = S.T;
+    if (!S.auto && S.T >= END[S.stage] - 1e-3) {
+      if (S.holdSince < 0) S.holdSince = clock;
+      S.boost = Math.max(S.boost, Math.min(1.5, clock - S.holdSince));
+      if (S.pending) {
+        if (now() - S.pending.at > 2) S.pending = null;
+        else if (S.pending.n === S.stage + 1) openStage(S.pending.n);
+      }
+    }
+  }
+  const T = running ? S.T : 0;
+  const TT = T + (S.auto ? 0 : S.boost);
+  let spin = 0;
+  for (const at of S.twists) {
+    const u = clamp((clock - at) / 1.3);
+    spin += Math.PI / 3 * (1 - Math.pow(1 - u, 3));
+  }
+  const rot = clock * 0.5 + spin;
+  const tick = Math.floor(clock * 9);
+
+  gChr.fill('');
+  gZ.fill(-1e9);
+  drawSnow(clock);
+  if (running) {
+    buildDeer(T, tick);
+    drawDisc(T, clock, rot);
+    drawTrunk(T);
+    drawTree(T, TT, clock, rot, tick);
+    drawRing(T, clock, tick);
+    drawGifts(T, rot);
+    drawDust(T, clock, rot);
+    drawStar(T, clock, tick);
+    drawComets(T, clock, rot, tick);
+    drawDeer(clock);
+    drawFalling(T, tick);
+  } else {
+    drawPlay(clock);
+  }
+  composite();
+  drawCamera();
+}
+
+/* ---------- input ---------- */
+function start() {
+  if (S.mode !== 'start') return;
+  S.mode = 'run';
+  initAudio();
+  resetFilm();
+  startCamera();
+}
+function togglePause() {
+  if (!S.paused) {
+    pausedAt = now();
+    S.paused = true;
+    if (AC) AC.suspend();
+  } else {
+    pausedTotal += now() - pausedAt;
+    S.paused = false;
+    if (AC) AC.resume();
+  }
+}
+canvas.addEventListener('click', () => {
+  if (S.mode === 'start') start();
+  else if (S.auto) retryCamera();
+  else if (AC && !S.paused) AC.resume();
+});
+window.addEventListener('keydown', e => {
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (S.mode === 'start') {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      start();
+    }
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (k === ' ') {
+    e.preventDefault();
+    togglePause();
+  } else if (k >= '1' && k <= '6') {
+    request(Number(k));
+  } else if (k === 'r') {
+    if (S.paused) togglePause();
+    resetFilm();
+  } else if (k === 'd') {
+    S.twistDir *= -1;
+  } else if (k === 'c') {
+    retryCamera();
+  } else if (k === 't') {
+    twist();
+  }
+});
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
