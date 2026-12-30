@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Fog</title>
+<link rel="icon" href="data:,">
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;overflow:hidden;background:#14171a;color:#f2eee7;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  canvas#view{display:block;width:100vw;height:100vh;touch-action:none}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:18px;padding:24px;text-align:center;background:radial-gradient(120% 90% at 50% 30%,#3a434b,#14171a 75%);z-index:5}
+  #start h1{font-size:clamp(56px,14vw,128px);font-weight:200;letter-spacing:.08em}
+  #start p{max-width:34em;line-height:1.6;opacity:.78;font-size:15px}
+  #go{margin-top:8px;padding:14px 34px;font-size:16px;border-radius:999px;border:1px solid rgba(255,255,255,.45);
+    background:rgba(255,255,255,.14);color:#fff;cursor:pointer}
+  #go:hover{background:rgba(255,255,255,.24)}
+  #go:disabled{opacity:.5;cursor:wait}
+  #problem{color:#ffb4a8;min-height:1.6em;opacity:1}
+  .glass{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.4);
+    backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px)}
+  #brushbox{position:fixed;left:18px;bottom:18px;display:flex;align-items:center;gap:12px;
+    padding:11px 18px;border-radius:999px;font-size:13px;z-index:3;text-shadow:0 1px 3px rgba(0,0,0,.45)}
+  #brush{width:130px;accent-color:#fff}
+  #shutter{position:fixed;right:18px;bottom:18px;width:58px;height:58px;border-radius:50%;cursor:pointer;z-index:3}
+  #shutter::after{content:"";position:absolute;inset:9px;border-radius:50%;background:#fff}
+  #shutter:active::after{inset:13px}
+  #note{position:fixed;left:50%;top:18px;transform:translateX(-50%);padding:9px 18px;border-radius:999px;
+    font-size:13px;z-index:4;max-width:92vw;text-align:center;text-shadow:0 1px 3px rgba(0,0,0,.6)}
+  [hidden]{display:none !important}
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+
+<div id="start">
+  <h1>fog</h1>
+  <p>A bathroom mirror that has fogged up. Breathe at it, pinch and draw with your fingertip, make a fist to wipe.</p>
+  <p>Nothing is uploaded. Your camera and microphone are processed only in this browser.</p>
+  <button id="go">Step up to the mirror</button>
+  <p id="problem"></p>
+</div>
+
+<div id="brushbox" class="glass" hidden>
+  <label for="brush">brush</label>
+  <input id="brush" type="range" min="7" max="38" value="15">
+</div>
+<button id="shutter" class="glass" aria-label="Save a picture" hidden></button>
+<div id="note" class="glass" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/face_detection.js" crossorigin="anonymous"></script>
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+const view = $('view'), ctx = view.getContext('2d');
+const makeCanvas = () => {
+  const c = document.createElement('canvas');
+  return [c, c.getContext('2d')];
+};
+const [fog, fogCtx] = makeCanvas();
+const [soft, softCtx] = makeCanvas();
+const [frost, frostCtx] = makeCanvas();
+const video = document.createElement('video');
+video.muted = true;
+video.playsInline = true;
+
+const FOG_START = 0.55;
+/* the frost is blurred at a third of the size, which keeps the frame rate up */
+const SOFT = 1 / 3;
+
+let W = 1, H = 1, DPR = 1;
+let running = false, stream = null, rafId = 0, lastTime = 0, frameNo = 0;
+let hands = null, faces = null, modelsReady = false, busy = false;
+let audioCtx = null, analyser = null, samples = null;
+let floor = null, warmup = [], keyMuteUntil = 0, spaceHeld = false, saveRequested = false;
+
+/* ---------- sizing ---------- */
+function resize() {
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  const w = Math.round(window.innerWidth * DPR), h = Math.round(window.innerHeight * DPR);
+  const [keep, keepCtx] = makeCanvas();
+  const had = fog.width > 0 && running;
+  if (had) {
+    keep.width = fog.width;
+    keep.height = fog.height;
+    keepCtx.drawImage(fog, 0, 0);
+  }
+  W = w;
+  H = h;
+  for (const c of [view, fog, frost]) {
+    c.width = W;
+    c.height = H;
+  }
+  soft.width = Math.ceil(W * SOFT);
+  soft.height = Math.ceil(H * SOFT);
+  if (had) fogCtx.drawImage(keep, 0, 0, W, H);
+  else resetFog();
+}
+function resetFog() {
+  fogCtx.globalCompositeOperation = 'source-over';
+  fogCtx.clearRect(0, 0, W, H);
+  fogCtx.fillStyle = 'rgba(0,0,0,' + FOG_START + ')';
+  fogCtx.fillRect(0, 0, W, H);
+  pen.down = false;
+}
+window.addEventListener('resize', resize);
+
+/* where the mirrored, cover-fitted camera lands on screen */
+function fit() {
+  const s = Math.max(W / video.videoWidth, H / video.videoHeight);
+  const w = video.videoWidth * s, h = video.videoHeight * s;
+  return { x: (W - w) / 2, y: (H - h) / 2, w, h };
+}
+/* a landmark (0..1, unmirrored) to mirrored screen pixels */
+function toScreen(p) {
+  const f = fit();
+  return { x: f.x + (1 - p.x) * f.w, y: f.y + p.y * f.h };
+}
+function drawMirrored(g, scale, pad) {
+  const f = fit();
+  g.save();
+  g.translate(g.canvas.width, 0);
+  g.scale(-1, 1);
+  g.drawImage(video, f.x * scale - pad, f.y * scale - pad, f.w * scale + pad * 2, f.h * scale + pad * 2);
+  g.restore();
+}
+
+/* ---------- breath ---------- */
+const sprite = (() => {
+  const R = 64, blur = R * 0.6, size = Math.ceil((R + blur * 2) * 2);
+  const [c, g] = makeCanvas();
+  c.width = c.height = size;
+  g.filter = 'blur(' + blur + 'px)';
+  g.beginPath();
+  g.arc(size / 2, size / 2, R, 0, Math.PI * 2);
+  g.fill();
+  return { c, scale: size / R };
+})();
+
+const mouth = { x: 0.5, y: 0.62, tx: 0.5, ty: 0.62 };
+
+function micLevel() {
+  analyser.getFloatTimeDomainData(samples);
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  return Math.sqrt(sum / samples.length);
+}
+/* returns 0 when there is no breath, otherwise a strength up to 1 */
+function breath(now, step) {
+  if (!analyser || now < keyMuteUntil) return 0;
+  const level = micLevel();
+  if (floor === null) {
+    if (level > 0) warmup.push(level);
+    if (warmup.length >= 30) floor = warmup.sort((a, b) => a - b)[15];
+    return 0;
+  }
+  const rate = level < floor ? 0.05 : 0.0008;
+  floor += (level - floor) * (1 - Math.pow(1 - rate, step));
+  if (level <= floor + 0.0025) return 0;
+  return Math.min(1, (level - floor) / 0.003);
+}
+function puff(strength) {
+  const reach = 0.43 * Math.min(W, H);
+  const cx = mouth.x * W, cy = mouth.y * H + reach * 0.18;
+  fogCtx.globalCompositeOperation = 'source-over';
+  fogCtx.globalAlpha = 0.36 * strength;
+  for (let i = 0; i < 12; i++) {
+    const a = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * reach * 0.75;
+    const r = reach * (0.08 + Math.random() * 0.1);
+    const s = r * sprite.scale;
+    fogCtx.drawImage(sprite.c, cx + Math.cos(a) * d * 1.45 - s / 2, cy + Math.sin(a) * d - s / 2, s, s);
+  }
+  fogCtx.globalAlpha = 1;
+}
+
+/* ---------- hand: pen, fist, star ---------- */
+const pen = {
+  down: false, raw: { x: 0, y: 0 }, ease: { x: 0, y: 0 }, tip: { x: 0, y: 0 },
+  prev: null, mid: null, releasedFrames: 0, releasedAt: 0
+};
+const star = { x: 0, y: 0, on: false, tx: 0, ty: 0 };
+const wipe = { active: false, last: null, at: 0 };
+let brushSize = 15;
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function eraseStyle() {
+  fogCtx.globalCompositeOperation = 'destination-out';
+  fogCtx.lineCap = 'round';
+  fogCtx.lineJoin = 'round';
+  fogCtx.lineWidth = brushSize * 2 * DPR;
+  fogCtx.strokeStyle = '#000';
+  fogCtx.fillStyle = '#000';
+}
+function penDown(p) {
+  pen.down = true;
+  pen.ease = { x: p.x, y: p.y };
+  pen.tip = { x: p.x, y: p.y };
+  pen.prev = { x: p.x, y: p.y };
+  pen.mid = { x: p.x, y: p.y };
+  eraseStyle();
+  fogCtx.beginPath();
+  fogCtx.arc(p.x, p.y, brushSize * DPR, 0, Math.PI * 2);
+  fogCtx.fill();
+}
+function penUp() {
+  if (!pen.down) return;
+  eraseStyle();
+  fogCtx.beginPath();
+  fogCtx.moveTo(pen.mid.x, pen.mid.y);
+  fogCtx.lineTo(pen.prev.x, pen.prev.y);
+  fogCtx.stroke();
+  pen.down = false;
+}
+function advancePen(step) {
+  if (!pen.down) return;
+  const a = 1 - Math.pow(1 - 0.45, step), b = 1 - Math.pow(1 - 0.22, step);
+  pen.ease.x += (pen.raw.x - pen.ease.x) * a;
+  pen.ease.y += (pen.raw.y - pen.ease.y) * a;
+  pen.tip.x += (pen.ease.x - pen.tip.x) * b;
+  pen.tip.y += (pen.ease.y - pen.tip.y) * b;
+  if (dist(pen.tip, pen.prev) < 0.0006 * W) return;
+  const mid = { x: (pen.prev.x + pen.tip.x) / 2, y: (pen.prev.y + pen.tip.y) / 2 };
+  eraseStyle();
+  fogCtx.beginPath();
+  fogCtx.moveTo(pen.mid.x, pen.mid.y);
+  fogCtx.quadraticCurveTo(pen.prev.x, pen.prev.y, mid.x, mid.y);
+  fogCtx.stroke();
+  pen.mid = mid;
+  pen.prev = { x: pen.tip.x, y: pen.tip.y };
+}
+function release(now) {
+  if (!pen.down) return;
+  if (pen.releasedFrames === 0) pen.releasedAt = now;
+  pen.releasedFrames++;
+}
+
+function stamp(p, r) {
+  const g = fogCtx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r);
+  g.addColorStop(0, 'rgba(0,0,0,0.34)');
+  g.addColorStop(0.5, 'rgba(0,0,0,0.28)');
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  fogCtx.globalCompositeOperation = 'destination-out';
+  fogCtx.fillStyle = g;
+  fogCtx.fillRect(p.x - r, p.y - r, r * 2, r * 2);
+}
+function wipeTo(p, r, now) {
+  wipe.active = true;
+  const spacing = r / 2;
+  const stale = !wipe.last || now - wipe.at > 500;
+  wipe.at = now;
+  if (stale || dist(p, wipe.last) > 0.3 * W) {
+    stamp(p, r);
+    wipe.last = p;
+    return;
+  }
+  let n = 0;
+  while (dist(p, wipe.last) >= spacing && n < 40) {
+    const d = dist(p, wipe.last);
+    wipe.last = { x: wipe.last.x + (p.x - wipe.last.x) * spacing / d, y: wipe.last.y + (p.y - wipe.last.y) * spacing / d };
+    stamp(wipe.last, r);
+    n++;
+  }
+}
+
+function onHands(results) {
+  if (!running) return;
+  const now = performance.now();
+  const lm = results.multiHandLandmarks && results.multiHandLandmarks[0];
+  if (!lm) {
+    star.on = false;
+    wipe.active = false;
+    release(now);
+    return;
+  }
+  const s = lm.map(toScreen);
+  const curled = (tip, joint) => dist(s[tip], s[0]) < dist(s[joint], s[0]);
+  const fist = curled(8, 6) && curled(12, 10) && curled(16, 14) && curled(20, 18);
+
+  if (fist) {
+    penUp();
+    star.on = false;
+    const palm = [0, 5, 9, 13, 17].reduce((t, i) => ({ x: t.x + s[i].x / 5, y: t.y + s[i].y / 5 }), { x: 0, y: 0 });
+    const handWidth = Math.max(dist(s[5], s[17]), dist(s[0], s[9]));
+    wipeTo(palm, handWidth * 1.6, now);
+    return;
+  }
+  wipe.active = false;
+
+  const point = { x: (s[4].x + s[8].x) / 2, y: (s[4].y + s[8].y) / 2 };
+  const ratio = dist(s[4], s[8]) / Math.max(1, dist(s[0], s[9]));
+  if (!star.on) {
+    star.x = point.x;
+    star.y = point.y;
+  }
+  star.on = true;
+  star.tx = point.x;
+  star.ty = point.y;
+
+  if (!pen.down) {
+    if (ratio < 0.22 && !curled(8, 6)) {
+      pen.raw = point;
+      pen.releasedFrames = 0;
+      penDown(point);
+    }
+  } else if (ratio > 0.38) {
+    release(now);
+  } else {
+    pen.releasedFrames = 0;
+    pen.raw = point;
+  }
+}
+
+function drawStar(step, now) {
+  if (!star.on) return;
+  const k = 1 - Math.pow(1 - 0.55, step);
+  star.x += (star.tx - star.x) * k;
+  star.y += (star.ty - star.y) * k;
+  const r = (pen.down ? 26 : 18) * DPR * (1 + 0.08 * Math.sin(now / 160));
+  const glow = ctx.createRadialGradient(star.x, star.y, 0, star.x, star.y, r);
+  glow.addColorStop(0, 'rgba(255,255,255,0.95)');
+  glow.addColorStop(0.25, 'rgba(255,233,180,0.6)');
+  glow.addColorStop(1, 'rgba(255,220,150,0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(star.x - r, star.y - r, r * 2, r * 2);
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  for (let i = 0; i < 8; i++) {
+    const a = i * Math.PI / 4 - Math.PI / 2, d = i % 2 ? r * 0.12 : r * 0.55;
+    ctx.lineTo(star.x + Math.cos(a) * d, star.y + Math.sin(a) * d);
+  }
+  ctx.fill();
+}
+
+/* ---------- frame ---------- */
+function renderFrost() {
+  const blur = 18 * DPR * SOFT;
+  softCtx.filter = 'blur(' + blur + 'px) brightness(1.18)';
+  drawMirrored(softCtx, SOFT, blur * 2);
+  softCtx.filter = 'none';
+  softCtx.fillStyle = 'rgba(242,238,231,0.62)';
+  softCtx.fillRect(0, 0, soft.width, soft.height);
+
+  frostCtx.globalCompositeOperation = 'source-over';
+  frostCtx.clearRect(0, 0, W, H);
+  frostCtx.drawImage(soft, 0, 0, soft.width / SOFT, soft.height / SOFT);
+  frostCtx.globalCompositeOperation = 'destination-in';
+  frostCtx.drawImage(fog, 0, 0);
+}
+
+async function track(sendFace) {
+  busy = true;
+  await hands.send({ image: video });
+  if (sendFace && running) await faces.send({ image: video });
+  busy = false;
+}
+
+function frame(now) {
+  if (!running) return;
+  rafId = requestAnimationFrame(frame);
+  const step = Math.min(4, (now - lastTime) / (1000 / 60));
+  lastTime = now;
+  if (video.readyState < 2) return;
+  frameNo++;
+
+  /* every 5th tracked frame also looks for the face */
+  if (modelsReady && !busy) track(++trackCount % 5 === 0);
+
+  if (pen.down && pen.releasedFrames >= 2 && now - pen.releasedAt >= 250) penUp();
+  if (pen.down && pen.releasedFrames === 0) advancePen(step);
+
+  const ease = 1 - Math.pow(1 - 0.4, step);
+  mouth.x += (mouth.tx - mouth.x) * ease;
+  mouth.y += (mouth.ty - mouth.y) * ease;
+
+  const fromMic = breath(performance.now(), step);
+  const strength = spaceHeld ? 1 : fromMic;
+  const busyHand = pen.down || wipe.active;
+  if (strength > 0 && !busyHand && frameNo % 2 === 0) puff(strength);
+
+  ctx.clearRect(0, 0, W, H);
+  drawMirrored(ctx, 1, 0);
+  renderFrost();
+  ctx.drawImage(frost, 0, 0);
+  if (saveRequested) {
+    saveRequested = false;
+    save();
+  }
+  drawStar(step, now);
+}
+let trackCount = 0;
+
+function save() {
+  view.toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'fog-' + Date.now() + '.png';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }, 'image/png');
+}
+
+/* ---------- start and stop ---------- */
+function say(text, ms) {
+  const note = $('note');
+  note.textContent = text;
+  note.hidden = !text;
+  clearTimeout(say.timer);
+  if (ms) say.timer = setTimeout(() => { note.hidden = true; }, ms);
+}
+function showProblem(text) {
+  $('problem').textContent = text;
+  $('go').disabled = false;
+}
+
+async function loadModels() {
+  if (modelsReady) return;
+  if (!window.Hands || !window.FaceDetection) {
+    throw new Error('The tracking libraries did not load. Check your internet connection and reload.');
+  }
+  const h = new window.Hands({ locateFile: f => 'https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/' + f });
+  h.setOptions({ maxNumHands: 1, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+  h.onResults(onHands);
+  const f = new window.FaceDetection({ locateFile: n => 'https://cdn.jsdelivr.net/npm/@mediapipe/face_detection@0.4.1646425229/' + n });
+  f.setOptions({ model: 'short', minDetectionConfidence: 0.5 });
+  f.onResults(results => {
+    const d = results.detections && results.detections[0];
+    if (!d || !running) return;
+    /* keypoint 3 is the centre of the mouth */
+    const p = toScreen(d.landmarks[3]);
+    mouth.tx = p.x / W;
+    mouth.ty = p.y / H;
+  });
+  /* one after the other: initialising both at once makes them clash */
+  await h.initialize();
+  await f.initialize();
+  hands = h;
+  faces = f;
+  modelsReady = true;
+}
+
+async function begin() {
+  $('go').disabled = true;
+  $('problem').textContent = '';
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showProblem('This page cannot reach the camera. Open it over https or http://localhost.');
+    return;
+  }
+  /* created inside the click so the browser lets it run */
+  audioCtx = new AudioContext();
+  audioCtx.resume();
+
+  const videoWanted = { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' };
+  const audioWanted = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  let hasMic = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: videoWanted, audio: audioWanted });
+  } catch (first) {
+    hasMic = false;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoWanted });
+    } catch (e) {
+      audioCtx.close();
+      const why = e.name === 'NotAllowedError' ? 'The camera was refused. Allow camera access for this page, then try again.'
+        : e.name === 'NotFoundError' ? 'No camera was found on this computer.'
+        : 'The camera could not start (' + e.name + '). Close other apps that are using it, then try again.';
+      showProblem(location.protocol === 'file:' ? why + ' Opening the file directly can block it: serve it from http://localhost.' : why);
+      return;
+    }
+  }
+
+  video.srcObject = stream;
+  await video.play();
+  if (hasMic) {
+    analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 2048;
+    samples = new Float32Array(analyser.fftSize);
+    audioCtx.createMediaStreamSource(stream).connect(analyser);
+  } else {
+    analyser = null;
+  }
+  floor = null;
+  warmup = [];
+  spaceHeld = false;
+
+  $('start').hidden = true;
+  $('brushbox').hidden = false;
+  $('shutter').hidden = false;
+  running = false;
+  resize();
+  running = true;
+  lastTime = performance.now();
+  rafId = requestAnimationFrame(frame);
+
+  say('loading hand tracking…');
+  await loadModels();
+  if (running) say(hasMic ? 'breathe to fog · pinch to draw · fist to wipe' : 'no microphone · hold Space to fog', 6000);
+}
+
+function stop() {
+  if (!running) return;
+  running = false;
+  cancelAnimationFrame(rafId);
+  stream.getTracks().forEach(t => t.stop());
+  audioCtx.close();
+  analyser = null;
+  pen.down = false;
+  star.on = false;
+  wipe.active = false;
+  wipe.last = null;
+  $('start').hidden = false;
+  $('brushbox').hidden = true;
+  $('shutter').hidden = true;
+  $('go').disabled = false;
+  say('');
+}
+
+/* ---------- input ---------- */
+$('go').addEventListener('click', begin);
+$('brush').addEventListener('input', e => { brushSize = Number(e.target.value); });
+$('brush').addEventListener('change', e => e.target.blur());
+$('shutter').addEventListener('click', e => {
+  saveRequested = true;
+  e.currentTarget.blur();
+});
+window.addEventListener('keydown', e => {
+  keyMuteUntil = performance.now() + 300;
+  if (!running || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'Space') {
+    e.preventDefault();
+    spaceHeld = true;
+  } else if (e.code === 'KeyC') {
+    resetFog();
+  } else if (e.code === 'KeyS') {
+    saveRequested = true;
+  } else if (e.code === 'Escape') {
+    stop();
+  }
+});
+window.addEventListener('keyup', e => {
+  keyMuteUntil = performance.now() + 300;
+  if (e.code === 'Space') spaceHeld = false;
+});
+window.addEventListener('blur', () => { spaceHeld = false; });
+
+/* nothing is swallowed: errors still reach the console, and are also shown on screen */
+window.addEventListener('error', e => say('Error: ' + e.message));
+window.addEventListener('unhandledrejection', e => say('Error: ' + (e.reason && e.reason.message || e.reason)));
+</script>
+</body>
+</html>

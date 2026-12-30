@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>oveecoded | Tejasvi Bhosale</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A//www.w3.org/2000/svg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Cpath%20d%3D%22M32%203%2057%2017.500v29L32%2061%207%2046.500v-29Z%22%20fill%3D%22%2305060a%22%20stroke%3D%22%233da9ff%22%20stroke-width%3D%224%22/%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2224%22%20r%3D%228%22%20fill%3D%22none%22%20stroke%3D%22%23fff%22%20stroke-width%3D%224%22/%3E%3Cpath%20d%3D%22M19%2037l13%2013%2013-13%22%20fill%3D%22none%22%20stroke%3D%22%233da9ff%22%20stroke-width%3D%225%22/%3E%3C/svg%3E">
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--c:#3da9ff}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{font-family:'Chakra Petch',system-ui,sans-serif;background:#05060a;color:#e8ecf5;line-height:1.6;overflow-x:hidden}
+a{color:inherit;text-decoration:none}
+nav{position:absolute;z-index:3;width:100%;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:22px 7vw;font-weight:700}
+nav div a{margin-left:20px;color:#9aa3b8}
+nav a:hover{color:var(--c)}
+.hero{min-height:100vh;position:relative;display:flex;align-items:center;padding:90px 7vw 50px}
+canvas{position:fixed;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
+section,footer{min-height:100vh;text-shadow:0 0 12px #05060a,0 0 4px #05060a}
+.row,.skills span,#arena{background-color:#05060a99}
+.copy{position:relative;max-width:640px;text-shadow:0 0 18px #05060a,0 0 6px #05060a}
+h1{font-size:clamp(3rem,10vw,7.5rem);line-height:1;color:#fff;letter-spacing:-.02em}
+.name{font-size:1.3rem;margin:12px 0;color:var(--c)}
+.tabs{display:flex;flex-wrap:wrap;gap:10px;margin-top:28px}
+.tabs button,.btn{font:inherit;font-weight:700;background:#05060acc;color:#e8ecf5;border:1px solid #39415a;padding:11px 20px;cursor:pointer;clip-path:polygon(10px 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%,0 10px)}
+.tabs button[aria-pressed=true],.btn{background:var(--c);border-color:var(--c);color:#05060a;text-shadow:none}
+section,footer{padding:90px 7vw;border-top:1px solid #1a1f30}
+h2{font-size:clamp(2rem,5vw,3.2rem);color:#fff;margin-bottom:30px;line-height:1.1}
+.row{display:grid;grid-template-columns:1fr 2fr auto;gap:24px;align-items:center;padding:34px 16px;border-bottom:1px solid #242a3f;transition:.25s}
+.row h3{font-size:1.6rem;line-height:1.2}
+.row p{color:#9aa3b8}
+.row:hover{background:linear-gradient(90deg,#3da9ff22,transparent);padding-left:32px}
+.skills{display:flex;flex-wrap:wrap;gap:12px}
+.skills span{border:1px solid #2b3248;padding:10px 20px;transition:.2s}
+.skills span:hover{border-color:var(--c);box-shadow:0 0 18px var(--c)}
+.about p{max-width:42em;color:#b4bccf;font-size:1.1rem;margin-bottom:12px}
+#arena{position:relative;height:340px;border:1px solid #2b3248;background:repeating-linear-gradient(0deg,#ffffff08 0 1px,transparent 1px 32px),repeating-linear-gradient(90deg,#ffffff08 0 1px,transparent 1px 32px);margin-top:16px}
+#target{position:absolute;left:45%;top:40%;width:52px;height:52px;border-radius:50%;border:2px solid var(--c);background:radial-gradient(var(--c) 25%,transparent 30%);box-shadow:0 0 22px var(--c);cursor:crosshair}
+footer .btn{display:inline-block;margin:24px 12px 0 0}
+@media(max-width:700px){.row{grid-template-columns:1fr;gap:8px}}
+section,footer{padding-top:130px;border-top:0}
+nav div{display:flex;flex-wrap:wrap}
+@media(max-width:700px){nav div a{margin:0 14px 0 0}.hero{padding-top:130px}}
+nav{position:fixed;top:0;align-items:center;padding:12px 7vw;background:#05060ae6}
+.logo{display:flex;align-items:center;gap:10px;font-size:1.25rem}
+.logo i{font-style:normal;color:var(--c)}
+section,footer{scroll-margin-top:0}
+</style>
+</head>
+<body>
+<canvas id="sky" aria-hidden="true"></canvas>
+<nav><a class="logo" href="#home" aria-label="oveecoded, back to top"><svg viewBox="0 0 64 64" width="42" height="42" aria-hidden="true"><path d="M32 3 57 17.500v29L32 61 7 46.500v-29Z" fill="#05060a" stroke="var(--c)" stroke-width="4"/><circle cx="32" cy="24" r="8" fill="none" stroke="#fff" stroke-width="4"/><path d="M19 37l13 13 13-13" fill="none" stroke="var(--c)" stroke-width="5"/></svg><span>ovee<i>coded</i></span></a><div><a href="#home">Home</a><a href="#about">About</a><a href="#projects">Projects</a><a href="#play">Play</a><a href="#contact">Contact</a></div></nav>
+
+
+
+
+
+
+
+
+
+
+
+
+
+<header data-page="home" id="home" class="hero">
+  <div class="copy">
+    <h1>oveecoded</h1>
+    <p class="name">Tejasvi Bhosale</p>
+    <p id="line">Web developer. I turn ideas into fast, interactive experiences.</p>
+    <p style="margin-top:10px;color:#b4bccf">I build for the web with HTML, CSS and JavaScript, I’m drawn to game development, and I like work that makes people stop and try it for themselves.</p>
+    <p id="hint" style="color:#9aa3b8;margin-top:18px">Move your pointer to spin the globe.</p>
+    <div class="tabs">
+      <button aria-pressed="true">Web</button>
+      <button aria-pressed="false">Games</button>
+      <button aria-pressed="false">Hackathons</button>
+    </div>
+  </div>
+</header>
+<section data-page="about" id="about" class="about">
+  <h2>Behind the code</h2>
+  <p>I’m a developer from Pune who enjoys turning an idea into something you can click, move and play with. My projects range from a live business website to experiments with gesture control and ASCII art.</p>
+  <p>Diploma in Computer Technology, First Class with Distinction, with 91/100 on my capstone. Currently pursuing an online BCA at Savitribai Phule Pune University.</p>
+  <p>Off the clock, I’m gaming, experimenting with game ideas and creating content.</p>
+  <h2 style="margin-top:60px">Tech arsenal</h2>
+  <p style="max-width:42em;color:#b4bccf;margin-bottom:20px">The languages and fundamentals I work with: web technologies for what you see, programming languages for the logic, and databases, testing, networking and Linux underneath.</p>
+<div class="skills"><span>HTML</span><span>CSS</span><span>JavaScript</span><span>Python</span><span>Java</span><span>C</span><span>C++</span><span>UI/UX</span><span>Mobile apps</span><span>DBMS</span><span>Testing</span><span>Networking</span><span>Linux</span></div>
+</section>
+<section data-page="projects" id="projects">
+  <h2>Selected work</h2>
+  <p style="max-width:42em;color:#b4bccf;margin-bottom:20px">A mix of real-world delivery and curiosity: one site built for a business, a recommendation project for agriculture, and experiments I started on my own to learn how interaction works.</p>
+  <a class="row" href="https://fineotericpune.com" target="_blank" rel="noopener"><h3>Fineoteric website</h3><p>A business website that I designed, built and put live. It is online for real visitors, so it had to be clear and easy to use.</p><b>View live</b></a>
+  <div class="row"><h3>Crop Recommendation System</h3><p>A decision-support project that recommends which crop to grow, applying software to a practical question in farming.</p></div>
+  <a class="row" href="mirror.html" target="_blank"><h3>Fog mirror</h3><p>A fogged bathroom mirror in your browser. Breathe at it, pinch to draw with your fingertip and make a fist to wipe it clear. Needs a camera; the microphone picks up your breath.</p><b>Try it</b></a>
+  <a class="row" href="christmas-tree.html" target="_blank"><h3>Hand Grown Tree</h3><p>A Christmas tree in ASCII-style art that grows in stages as you make hand gestures, from opening your fist to forming a heart. Needs a camera.</p><b>Try it</b></a>
+</section>
+<section data-page="hackathons" id="hackathons">
+  <h2>Hackathons</h2>
+  <div class="about"><p>A hackathon is where a rough idea has to become something that works, and fast. I enjoy breaking a problem down, building a first version, testing it and improving it alongside a team.</p><p>Project write-ups are on the way.</p></div>
+</section>
+<section data-page="play" id="play">
+  <h2>Test your reflexes</h2>
+  <p>A small game inside my portfolio. You get 20 seconds, and each hit moves the target somewhere new. How many can you hit? <b id="status">Tap the target to start.</b></p>
+  <div id="arena"><button id="target" aria-label="Target"></button></div>
+</section>
+<footer data-page="contact" id="contact">
+  <h2>Let’s create something remarkable</h2>
+  <p style="max-width:42em">Have a website in mind, a game idea or a team that needs another builder? Send me a message and tell me what you’re working on.</p>
+  <a class="btn" href="mailto:tejaswibhosale2007@gmail.com">Start a conversation</a>
+  <a class="btn" href="https://github.com/oveecoded" target="_blank" rel="noopener">Explore my code</a>
+  <p style="margin-top:28px;font-size:1.15rem">Phone: <a href="tel:+919881817115">+91 98818 17115</a><br>Email: <a href="mailto:tejaswibhosale2007@gmail.com">tejaswibhosale2007@gmail.com</a></p>
+</footer>
+
+<script>
+const $=id=>document.getElementById(id), cv=$('sky'), x=cv.getContext('2d');
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const modes=[['#3da9ff','Web developer. I turn ideas into fast, interactive experiences.'],
+ ['#a66bff','Game developer. I explore the mechanics that make play feel good.'],
+ ['#ff7a2f','Hackathon enthusiast. I thrive on hard problems, tight deadlines and teamwork.']];
+let color=modes[0][0], mx=0, my=0, t=0;
+const btns=[...document.querySelectorAll('.tabs button')];
+btns.forEach((b,i)=>b.onclick=()=>{
+  mode=i;color=modes[i][0];$('hint').textContent=['Move your pointer to spin the globe.','Move to fly the ship. It fires on its own.','Tap anywhere to add an idea to the network.'][i];$('line').textContent=modes[i][1];
+  document.documentElement.style.setProperty('--c',color);
+  btns.forEach((o,n)=>o.setAttribute('aria-pressed',n===i));
+  if(still)draw();
+});
+// rotating 3D wireframe sphere with stars
+let pts=[...Array(130)].map((_,i)=>{const y=1-i/64.5,r=Math.sqrt(1-y*y),a=i*2.39996;return[Math.cos(a)*r,y,Math.sin(a)*r]});
+const sphere=pts, N=sphere.length, TAU=Math.PI*2;
+const shapes=[sphere,
+ sphere.map((_,i)=>{const a=i%26/26*TAU,b=Math.floor(i/26)/5*TAU+a/5,r=.9+.35*Math.cos(b);return[r*Math.cos(a),.35*Math.sin(b),r*Math.sin(a)]}),
+ sphere.map((_,i)=>{const a=i*.19+(i%2)*Math.PI;return[.6*Math.cos(a),i/65-1,.6*Math.sin(a)]}),
+ sphere.map(p=>{const m=Math.max(...p.map(Math.abs))*1.25;return p.map(v=>v/m)}),
+ sphere.map((_,i)=>{const a=i%13/6-1,b=Math.floor(i/13)/4.5-1;return[a,.3*Math.sin(a*3+b*3),b]}),
+ sphere.map((_,i)=>{const r=.15+i/N*1.1,a=i%3*TAU/3+r*4;return[r*Math.cos(a),(i%5-2)*.04,r*Math.sin(a)]})];
+const parts=[...document.querySelectorAll('[data-page]')];
+let now=0;
+pts=sphere.map(p=>[...p]);
+const stars=[...Array(90)].map(()=>[Math.random(),Math.random()]);
+function size(){cv.width=cv.clientWidth;cv.height=cv.clientHeight;if(still)draw()}
+let mode=0,ax=innerWidth*.7,ay=innerHeight*.6,shots=[],rocks=[],bits=[],kills=0,f=0;
+const rnd=Math.random;
+const nodes=[...Array(60)].map(()=>[rnd(),rnd(),(rnd()-.5)*.0012,(rnd()-.5)*.0012]);
+const aim=e=>{ax=e.clientX;ay=e.clientY};
+addEventListener('pointermove',aim);
+addEventListener('pointerdown',e=>{aim(e);if(mode===2){nodes.push([ax/innerWidth,ay/innerHeight,(rnd()-.5)*.002,(rnd()-.5)*.002]);if(nodes.length>90)nodes.shift()}});
+function line(a,b,c,d){x.beginPath();x.moveTo(a,b);x.lineTo(c,d);x.stroke()}
+// Games: a space shooter that follows the pointer
+function game(w,h){
+  f++;
+  if(f%10===0)shots.push([ax,ay-20]);
+  if(f%35===0)rocks.push([rnd()*w,-30,14+rnd()*24,1+rnd()*2]);
+  x.lineWidth=2;
+  shots.forEach(p=>{p[1]-=9;line(p[0],p[1],p[0],p[1]+12)});
+  rocks.forEach(r=>{
+    r[1]+=r[3];
+    x.beginPath();for(let i=0;i<=6;i++){const a=i/6*TAU+f*.02;x.lineTo(r[0]+Math.cos(a)*r[2],r[1]+Math.sin(a)*r[2])}x.stroke();
+    shots.forEach(p=>{if(!r[4]&&Math.hypot(p[0]-r[0],p[1]-r[1])<r[2]){r[4]=1;p[1]=-99;kills++;for(let i=0;i<12;i++)bits.push([r[0],r[1],rnd()*6-3,rnd()*6-3,30])}});
+  });
+  bits.forEach(b=>{b[0]+=b[2];b[1]+=b[3];b[4]--;x.fillRect(b[0],b[1],3,3)});
+  shots=shots.filter(p=>p[1]>0);rocks=rocks.filter(r=>!r[4]&&r[1]<h+40);bits=bits.filter(b=>b[4]>0);
+  x.beginPath();x.moveTo(ax,ay-22);x.lineTo(ax+18,ay+16);x.lineTo(ax,ay+6);x.lineTo(ax-18,ay+16);x.closePath();x.stroke();
+  x.font='700 16px Chakra Petch,sans-serif';x.fillText('Destroyed: '+kills,w-150,h-24);
+  x.lineWidth=1;
+}
+// Hackathons: a live network of ideas that connect, with a 24-hour style clock
+function net(w,h){
+  nodes.forEach(n=>{n[0]=(n[0]+n[2]+1)%1;n[1]=(n[1]+n[3]+1)%1});
+  const P=nodes.map(n=>[n[0]*w,n[1]*h]).concat([[ax,ay]]);
+  P.forEach((p,i)=>{
+    x.globalAlpha=now?.4:.9;x.fillRect(p[0]-3,p[1]-3,6,6);
+    for(let j=i+1;j<P.length;j++){const q=P[j],d=Math.hypot(p[0]-q[0],p[1]-q[1]);
+      if(d<130){x.globalAlpha=(1-d/130)*(now?.4:1);line(p[0],p[1],q[0],q[1])}}
+  });
+  const left=86400-Math.floor(performance.now()/1000)%86400;
+  x.globalAlpha=now?0:.8;x.font='700 28px Chakra Petch,sans-serif';
+  x.fillText([left/3600,left/60%60,left%60].map(v=>String(Math.floor(v)).padStart(2,'0')).join(':'),w-160,h-28);
+  x.globalAlpha=1;
+}
+function draw(){
+  const w=cv.width,h=cv.height,wide=w>760,R=Math.min(w,h)*(wide?.34:.42),cx=w*(wide?.7:.6),cy=h*(wide?.5:.32);
+  x.clearRect(0,0,w,h);
+  now=parts.reduce((n,el,i)=>el.getBoundingClientRect().top<innerHeight*.5?i:n,0);
+    pts.forEach((p,i)=>p.forEach((v,k)=>p[k]=still?shapes[now][i][k]:v+(shapes[now][i][k]-v)*.05));x.fillStyle='#ffffff55';
+  stars.forEach(([a,b])=>x.fillRect(a*w,(b*h+t*30)%h,1.5,1.5));
+  const A=t*.6+mx,B=.4+my;
+  const P=pts.map(([px,py,pz])=>{
+    const X=px*Math.cos(A)-pz*Math.sin(A),Z=px*Math.sin(A)+pz*Math.cos(A),Y=py*Math.cos(B)-Z*Math.sin(B),D=py*Math.sin(B)+Z*Math.cos(B),s=3/(3-D);
+    return[cx+X*R*s,cy+Y*R*s,D];
+  });
+  x.strokeStyle=x.fillStyle=color;
+  if(mode===1){x.globalAlpha=now?.45:1;game(w,h);x.globalAlpha=1;return}
+  if(mode===2){net(w,h);return}
+  P.forEach((p,i)=>{
+    x.globalAlpha=Math.max(0,p[2]+1.3)/(wide?2.6:4.5)*(now?.55:1);
+    x.fillRect(p[0]-2,p[1]-2,4,4);
+    [8,13].forEach(k=>{const q=P[i+k];if(q){x.beginPath();x.moveTo(p[0],p[1]);x.lineTo(q[0],q[1]);x.stroke()}});
+  });
+  x.globalAlpha=1;
+}
+function loop(){t+=.006;draw();requestAnimationFrame(loop)}
+addEventListener('resize',size);
+addEventListener('scroll',()=>{if(still)draw()});
+addEventListener('pointermove',e=>{mx=(e.clientX/innerWidth-.5)*1.5;my=(e.clientY/innerHeight-.5)});
+size();still?draw():loop();
+let score=0,left=0;
+$('target').onclick=()=>{
+  if(!left){score=0;left=20;const id=setInterval(()=>{
+    if(--left<=0){clearInterval(id);left=0;$('status').textContent='Time up! You hit '+score+'. Tap to play again.'}
+    else $('status').textContent=left+'s left, score '+score;
+  },1000)}
+  score++;$('status').textContent=left+'s left, score '+score;
+  $('target').style.left=Math.random()*80+'%';$('target').style.top=Math.random()*80+'%';
+};
+</script>
+</body>
+</html>
